@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import voluptuous as vol
 from homeassistant.const import CONF_DEVICE_ID, EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
@@ -265,6 +266,19 @@ async def test_actions(hass: HomeAssistant) -> None:
         )
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(DOMAIN, "reset_maintenance", {"config_entry_id": "nothing"}, blocking=True)
+
+
+@pytest.mark.parametrize("days", ["inf", "nan", 5_000_000])
+async def test_snooze_for_days_no_date_can_hold_is_refused(hass: HomeAssistant, days: str | int) -> None:
+    """Put off for longer than a date can hold, or for no number at all, is a bad call, not a crash (T-003)"""
+    appliance = add_appliance(hass)
+    await setup_list(hass)
+    entry = await setup_watcher(hass, appliance, {"maintenance": True})
+
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN, "snooze_maintenance", {"config_entry_id": entry.entry_id, "days": days}, blocking=True
+        )
 
 
 def add_lifespan(hass: HomeAssistant, device_id: str, part: str, value: str, reset: bool = True) -> str:
