@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -22,7 +23,11 @@ from tests.ha_testing import MockConfigEntry
 
 from .conftest import mock_supernotify, placeholders
 from .test_config_flow import start_discovery
+from .test_restart import restart
 from .test_watcher import ended, pass_time, set_state
+
+if TYPE_CHECKING:
+    from freezegun.api import FrozenDateTimeFactory
 
 DRYER = "e0e642fe-074f-343c-a118-dd5b73b7c5e0"
 FRIDGE = "f4a57510-53ce-ed03-a6d2-3fffb364fad0"
@@ -316,6 +321,30 @@ async def test_still_running_after_its_stage_said_it_was_over(hass: HomeAssistan
     count = len(calls)
     for state in ("pause", "run"):
         await set_state(hass, dryer["dryer_machine_state"], state)
+    assert len(calls) == count
+
+
+async def test_over_by_its_stage_kept_through_a_restart(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Over by its stage, Home Assistant restarting during wrinkle prevent, and the dryer carrying on is still no new
+    cycle, nor is its end told again (T-003)"""
+    dryer = smartthings_dryer(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(dryer["dryer_machine_state"], "run")
+    entry = await setup_appliance(hass, dryer["device_id"], notify_start=True)
+    await set_state(hass, dryer["dryer_job_state"], "wrinkle_prevent")
+    assert entry.runtime_data.over_by_stage
+    count = len(calls)
+
+    await restart(hass, entry, freezer, off_for=60)
+    assert entry.runtime_data.over_by_stage
+    assert not entry.runtime_data.running
+    for state in ("pause", "run"):
+        await set_state(hass, dryer["dryer_machine_state"], state)
+    assert len(calls) == count
+
+    # stopped, and so over by its cycle state too, after which a start is a new cycle
+    await set_state(hass, dryer["dryer_machine_state"], "stop")
+    assert not entry.runtime_data.over_by_stage
     assert len(calls) == count
 
 
