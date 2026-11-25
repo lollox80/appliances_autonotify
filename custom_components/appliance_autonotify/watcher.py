@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -1149,9 +1150,11 @@ class ApplianceWatcher:
     def _number(self, key: str) -> float | None:
         state = self._state(key)
         try:
-            return float(state.state) if state is not None else None
+            number = float(state.state) if state is not None else None
         except ValueError:
             return None
+        # `nan` or `inf`, as a sensor with no unit may say, being no reading at all
+        return number if number is None or math.isfinite(number) else None
 
     def _progress(self) -> int | None:
         progress = self._number(PROGRESS_KEY)

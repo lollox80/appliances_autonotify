@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
@@ -160,6 +161,25 @@ async def test_progress_updates_mobile_only(hass: HomeAssistant) -> None:
     assert len(calls) == 3
     await set_state(hass, appliance.progress, "15")
     assert len(calls) == 4
+
+
+@pytest.mark.parametrize("reading", ["nan", "inf"])
+async def test_progress_of_no_number_is_left_unread(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture, reading: str
+) -> None:
+    """A sensor with no unit, such as a template's, may say `nan`, which is no progress to show (T-003)"""
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    await setup_watcher(hass, appliance)
+    await set_state(hass, appliance.cycle, "run")
+    await set_state(hass, appliance.progress, "1")
+    assert len(calls) == 2
+
+    await set_state(hass, appliance.progress, reading)
+    assert len(calls) == 2
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+    await set_state(hass, appliance.progress, "12")
+    assert calls[-1].data["extra_data"]["progress"] == 12
 
 
 async def test_progress_notified_when_asked_for(hass: HomeAssistant) -> None:
