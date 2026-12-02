@@ -2160,10 +2160,7 @@ class PowerWatcher(ApplianceWatcher):
 
     def _drawing(self, state: State | None) -> bool | None:
         """Whether more power than the threshold is drawn, None if the power isn't known"""
-        try:
-            power = float(state.state) if state is not None else None
-        except ValueError:
-            power = None
+        power = _float(state)
         if state is None or power is None:
             return None
         unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)

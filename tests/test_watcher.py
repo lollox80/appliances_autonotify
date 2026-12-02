@@ -1126,6 +1126,27 @@ async def test_power_monitored_cycle(hass: HomeAssistant, freezer) -> None:
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("reading", ["nan", "-inf"])
+async def test_power_of_no_number_leaves_the_cycle_as_it_was(hass: HomeAssistant, freezer, reading: str) -> None:
+    """A power that isn't a finite number, as a template sensor with no unit can give, is no reading, as when
+    unavailable, and not a drop under the threshold that ends the cycle"""
+    calls = mock_supernotify(hass)
+    hass.states.async_set("sensor.washer_power", "0")
+    await setup_power_watcher(hass, grace_period=10, notify_start=True)
+    await set_state(hass, "sensor.washer_power", "1800")
+    assert len(calls) == 1
+
+    await set_state(hass, "sensor.washer_power", reading)
+    freezer.tick(60)
+    await pass_time(hass, 0)
+    assert len(calls) == 1
+
+    await set_state(hass, "sensor.washer_power", "0")
+    freezer.tick(11)
+    await pass_time(hass, 0)
+    assert calls[-1].data["message"] == "Washer is finished"
+
+
 async def test_power_threshold_grace_and_units(hass: HomeAssistant, freezer) -> None:
     calls = mock_supernotify(hass)
     # running at startup, so no start is notified
