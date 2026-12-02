@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -281,11 +282,12 @@ def _kept_totals(kept: object) -> CycleTotals:
 
 
 def _float(state: State | None) -> float | None:
-    """A state as a number, or None where it isn't one, as when unavailable"""
+    """A state as a number, or None where it isn't a finite one, as when unavailable"""
     try:
-        return float(state.state) if state is not None else None
+        number = float(state.state) if state is not None else None
     except ValueError:
         return None
+    return number if number is None or math.isfinite(number) else None
 
 
 def _seconds_to(due: datetime) -> float:
@@ -1149,9 +1151,11 @@ class ApplianceWatcher:
     def _number(self, key: str) -> float | None:
         state = self._state(key)
         try:
-            return float(state.state) if state is not None else None
+            number = float(state.state) if state is not None else None
         except ValueError:
             return None
+        # `nan` or `inf`, as a sensor with no unit may say, being no reading at all
+        return number if number is None or math.isfinite(number) else None
 
     def _progress(self) -> int | None:
         progress = self._number(PROGRESS_KEY)
@@ -2156,10 +2160,7 @@ class PowerWatcher(ApplianceWatcher):
 
     def _drawing(self, state: State | None) -> bool | None:
         """Whether more power than the threshold is drawn, None if the power isn't known"""
-        try:
-            power = float(state.state) if state is not None else None
-        except ValueError:
-            power = None
+        power = _float(state)
         if state is None or power is None:
             return None
         unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
