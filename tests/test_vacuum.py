@@ -989,6 +989,32 @@ async def test_vacuum_progress_back_from_unavailable_on_its_way_home(
     assert calls[-1].data["message"] == "Bruno is finished"
 
 
+@pytest.mark.parametrize("reading", ["nan", "inf", "-inf"])
+async def test_vacuum_progress_of_no_number_is_no_100(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, reading: str
+) -> None:
+    """A progress that isn't a finite number is no reading, as when unavailable, and so not the 100 that ends the
+    cleaning as soon as the vacuum is back"""
+    device_id, vacuum, status, _, progress = add_roborock(hass)
+    calls = mock_supernotify(hass)
+    await setup_vacuum(hass, device_id)
+
+    await set_state(hass, status, "sweeping")
+    await set_state(hass, vacuum, "cleaning")
+    await set_state(hass, progress, "0")
+    await set_state(hass, progress, "51")
+    await set_state(hass, status, "returning_home")
+    await set_state(hass, vacuum, "returning")
+    await set_state(hass, progress, reading)
+
+    count = len(calls)
+    await set_state(hass, vacuum, "docked")
+    await advance(hass, freezer, VACUUM_COMPLETE_SETTLE)
+    assert len(calls) == count
+    await advance(hass, freezer, VACUUM_SETTLE)
+    assert calls[-1].data["message"] == "Bruno is finished"
+
+
 @pytest.mark.parametrize(
     ("show", "title", "message"),
     [

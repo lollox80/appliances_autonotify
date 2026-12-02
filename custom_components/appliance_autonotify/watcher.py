@@ -282,11 +282,12 @@ def _kept_totals(kept: object) -> CycleTotals:
 
 
 def _float(state: State | None) -> float | None:
-    """A state as a number, or None where it isn't one, as when unavailable"""
+    """A state as a number, or None where it isn't a finite one, as when unavailable"""
     try:
-        return float(state.state) if state is not None else None
+        number = float(state.state) if state is not None else None
     except ValueError:
         return None
+    return number if number is None or math.isfinite(number) else None
 
 
 def _seconds_to(due: datetime) -> float:
