@@ -398,6 +398,10 @@ class ApplianceWatcher:
         if saved_at is not None and (dt_util.utcnow() - saved_at).total_seconds() < CYCLE_KEPT_HOURS * 3600:
             self._restored = kept
             self._kept = {key: value for key, value in kept.items() if key != "saved_at"}
+        elif isinstance(offline := kept.get("offline"), dict):
+            # being offline however long ago it was kept, to tell it's back rather than tell it's offline again
+            self._restored = {"offline": offline}
+            self._kept = {"offline": offline}
         # written straight away, rather than a moment later, as the appliance is unloaded or Home Assistant stops
         self.entry.async_on_unload(self._flush)
         self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._stopping))

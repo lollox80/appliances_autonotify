@@ -122,6 +122,31 @@ async def test_back_after_a_restart(hass: HomeAssistant, freezer: FrozenDateTime
     assert calls[-1].data["message"] == "Dishwasher is back online after 1 h 31 min"
 
 
+async def test_back_after_a_restart_days_later(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Offline for days, as the dishwasher of #72 was, with Home Assistant restarted in between: still told once
+    as offline, and as back, however long it's been since that was kept"""
+    await hass.config.async_set_time_zone("Europe/London")
+    freezer.move_to(NOW)
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(appliance.cycle, "ready")
+    entry = await setup_watcher(hass, appliance, {"offline_after": 30})
+    await set_state(hass, appliance.cycle, "unavailable")
+    await wait(hass, freezer, 30 * 60)
+    assert len(calls) == 1
+
+    await wait(hass, freezer, 2 * 86400)
+    await restart(hass, entry, freezer, off_for=60)
+    hass.states.async_set(appliance.cycle, "unavailable")
+    await wait(hass, freezer, 3600)
+    assert len(calls) == 1
+    await set_state(hass, appliance.cycle, "ready")
+    assert [call.data["message"] for call in calls] == [
+        "Dishwasher is offline since 08:00",
+        "Dishwasher is back online after 49 h 31 min",
+    ]
+
+
 async def test_smart_plug_offline(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     """A power monitored appliance is offline with its smart plug's power sensor"""
     await hass.config.async_set_time_zone("Europe/London")
