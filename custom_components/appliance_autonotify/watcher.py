@@ -403,6 +403,11 @@ class ApplianceWatcher:
             # being offline however long ago it was kept, to tell it's back rather than tell it's offline again
             self._restored = {"offline": offline}
             self._kept = {"offline": offline}
+        if self.offline_after:
+            # taken up before anything is kept again as the cycle is carried on with, so it's kept with it
+            restored: dict[str, Any] = self._restored.get("offline") or {}
+            self.offline_since = _time(restored.get("since"))
+            self.offline_told = bool(restored.get("told"))
         # written straight away, rather than a moment later, as the appliance is unloaded or Home Assistant stops
         self.entry.async_on_unload(self._flush)
         self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._stopping))
@@ -506,11 +511,9 @@ class ApplianceWatcher:
     @callback
     def async_watch_health(self) -> None:
         """Tell when the appliance has been unavailable for longer than chosen, and when it's back, if chosen"""
-        kept: dict[str, Any] = self._restored.get("offline") or {}
         if not self.offline_after or not (entity_ids := self._health_entity_ids()):
+            self.offline_since, self.offline_told = None, False
             return
-        self.offline_since = _time(kept.get("since"))
-        self.offline_told = bool(kept.get("told"))
         self.entry.async_on_unload(async_track_state_change_event(self.hass, entity_ids, self._availability_changed))
         self.entry.async_on_unload(self._stop_offline_wait)
         self.entry.async_create_background_task(
