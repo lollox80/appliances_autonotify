@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import unicodedata
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
@@ -197,18 +198,27 @@ def counts_program(hass: HomeAssistant, entity_id: str | None) -> bool:
     return entry is not None and entry.translation_key in profile_for(entry.platform).program_meter_keys
 
 
+def _finite(text: str) -> float | None:
+    """A state as a number, None where it isn't one, or is `nan` or `inf`, as a sensor with no unit may say"""
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 def energy_reading(hass: HomeAssistant, entity_id: str | None) -> float | None:
     """The energy meter's reading, in kWh, None if it isn't known"""
     state = hass.states.get(entity_id) if entity_id else None
-    if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+    if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) or (value := _finite(state.state)) is None:
         return None
     try:
         return EnergyConverter.convert(
-            float(state.state),
+            value,
             state.attributes.get(ATTR_UNIT_OF_MEASUREMENT, UnitOfEnergy.KILO_WATT_HOUR),
             UnitOfEnergy.KILO_WATT_HOUR,
         )
-    except ValueError, HomeAssistantError:
+    except HomeAssistantError:
         return None
 
 
@@ -218,11 +228,7 @@ def _price_of(hass: HomeAssistant, source: dict[str, Any]) -> float | None:
         return float(number)
     entity_id = source.get("entity_energy_price")
     state = hass.states.get(entity_id) if entity_id else None
-    if state is None:
-        return None
-    try:
-        price = float(state.state)
-    except ValueError:
+    if state is None or (price := _finite(state.state)) is None:
         return None
     # priced per kWh, unless the entity says otherwise
     unit = str(state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) or "").rsplit("/", 1)[-1]

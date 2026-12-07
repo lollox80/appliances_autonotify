@@ -128,6 +128,37 @@ async def test_price_from_an_entity(hass: HomeAssistant, freezer: FrozenDateTime
     assert calls[-1].data["message"] == "2.00 kWh, £0.60"
 
 
+@pytest.mark.parametrize("reading", ["nan", "inf", "-inf"])
+async def test_price_of_no_number_isnt_known(hass: HomeAssistant, freezer: FrozenDateTimeFactory, reading: str) -> None:
+    """A price of `nan` or `inf`, as an entity with no unit may say, is no price, as when unavailable (T-008)"""
+    hass.config.currency = "EUR"
+    add_plug(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.tariff", reading)
+    with priced(hass, {"type": "grid", "entity_energy_price": "sensor.tariff"}):
+        await setup_power_watcher(hass, grace_period=120, end_message="{energy}|{cost}")
+        await wash(hass, freezer, 0.74)
+    assert calls[-1].data["message"] == "0.74 kWh|"
+
+
+@pytest.mark.parametrize("reading", ["nan", "inf", "-inf"])
+async def test_energy_of_no_number_isnt_known(hass: HomeAssistant, freezer: FrozenDateTimeFactory, reading: str) -> None:
+    """A meter reading `nan` or `inf` at the end is no reading, as when unavailable (T-008)"""
+    hass.config.currency = "EUR"
+    add_plug(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
+    with priced(hass, {"type": "grid", "number_energy_price": 0.25, "entity_energy_price": None}):
+        await setup_power_watcher(hass, grace_period=120, end_message="{duration}|{energy}|{cost}")
+        await set_state(hass, POWER, "1800")
+        await tick(hass, freezer, 50 * 60)
+        meter_reads(hass, reading)
+        await set_state(hass, POWER, "0")
+        await tick(hass, freezer, 120)
+    assert calls[-1].data["message"] == "50 min||"
+
+
 async def test_nothing_told_that_isnt_known(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     calls = mock_supernotify(hass)
     hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
