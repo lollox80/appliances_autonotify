@@ -741,6 +741,16 @@ async def test_no_dashboard_is_chosen_when_several_match(hass: HomeAssistant) ->
     assert entry.data["dashboard_found"] is True
 
 
+async def test_no_dashboard_is_chosen_for_a_name_in_another_script(hass: HomeAssistant) -> None:
+    # a name with no latin letters or digits isn't the title of every dashboard with none either
+    appliance = add_appliance(hass, name="Посудомойка")
+    mock_dashboards(hass)
+    mock_dashboard(hass, "dashboard-kukhnia", "Кухня")
+    entry = await setup_watcher(hass, appliance)
+    assert entry.options == {}
+    assert entry.data["dashboard_found"] is True
+
+
 async def test_dashboard_is_only_looked_for_once(hass: HomeAssistant) -> None:
     appliance = add_appliance(hass)
     mock_dashboards(hass)
