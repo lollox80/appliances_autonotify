@@ -4,6 +4,7 @@ integration says, with whatever is due kept on a to-do list and told of once as 
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -235,9 +236,11 @@ class MaintenanceTracker:
         if state is None or state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) != PERCENTAGE:
             return None
         try:
-            return float(state.state)
+            value = float(state.state)
         except ValueError:
             return None
+        # `nan` or `inf` being no reading at all, as when unavailable, rather than a part replaced
+        return value if math.isfinite(value) else None
 
     def cycles(self, entry_id: str, item: MaintenanceItem) -> int:
         return int(self._data["entries"].get(entry_id, {}).get("items", {}).get(item.key, {}).get("cycles", 0))

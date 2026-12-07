@@ -375,6 +375,24 @@ async def test_part_dropping_out_isnt_told_again(hass: HomeAssistant, freezer: F
     assert [c.data["message"] for c in maintenance_calls(calls)] == ["Filter lifespan at 5%"]
 
 
+@pytest.mark.parametrize("reading", ["nan", "inf", "-inf"])
+async def test_part_reading_no_number_isnt_replaced(hass: HomeAssistant, freezer: FrozenDateTimeFactory, reading: str) -> None:
+    """A life left of `nan` or `inf`, as a sensor may say, is no reading, as when unavailable, not a new part (T-008)"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    part = add_lifespan(hass, device_id, "filter", "50")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    await setup_vacuum(hass, device_id, maintenance=True)
+    low = {"unit_of_measurement": "%", "friendly_name": "Bruno Filter lifespan"}
+    hass.states.async_set(part, "5", low)
+    await hass.async_block_till_done()
+    hass.states.async_set(part, reading, low)
+    await clean(hass, freezer, vacuum)
+    hass.states.async_set(part, "5", low)
+    await hass.async_block_till_done()
+    assert [c.data["message"] for c in maintenance_calls(calls)] == ["Filter lifespan at 5%"]
+
+
 async def test_parts_reset_only_when_due(hass: HomeAssistant) -> None:
     device_id, vacuum = add_vacuum(hass, platform="ecovacs")
     add_lifespan(hass, device_id, "filter", "4")
