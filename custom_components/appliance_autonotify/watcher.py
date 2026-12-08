@@ -2575,6 +2575,8 @@ class VacuumWatcher(ApplianceWatcher):
             return
         old_state = event.data["old_state"]
         if state in VACUUM_DONE:
+            # no longer away from its dock, even if its integration then says it's paused there
+            self._forget_paused()
             if self._job is not None:
                 # back, but with its cleaning not over by its own account, as when it recharges to carry on
                 if self._pending != VACUUM_HELD_KIND:
