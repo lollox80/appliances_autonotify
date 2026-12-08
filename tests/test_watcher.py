@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -1594,7 +1594,7 @@ async def test_live_activity_takes_itself_away_after_the_finish(hass: HomeAssist
     await set_state(hass, appliance.finish_time, "2026-11-16T20:02:00+00:00")
     await set_state(hass, appliance.progress, "97")
     extra = calls[-1].data["extra_data"]
-    assert extra["when"] == int(dt_util.parse_datetime("2026-11-16T20:02:00+00:00").timestamp())
+    assert extra["when"] == int(datetime.fromisoformat("2026-11-16T20:02:00+00:00").timestamp())
     assert extra["timeout"] == 7 * 60 + LIVE_TIMEOUT_MARGIN
 
     # still going past its finish, each update puts it off again from then
