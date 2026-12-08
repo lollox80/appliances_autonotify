@@ -159,6 +159,42 @@ async def test_energy_of_no_number_isnt_known(hass: HomeAssistant, freezer: Froz
     assert calls[-1].data["message"] == "50 min||"
 
 
+@pytest.mark.parametrize(("reading", "unit"), [("on", "kWh"), ("", "kWh"), ("100.74", "lumen")])
+async def test_energy_not_a_reading_isnt_known(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, reading: str, unit: str
+) -> None:
+    """A meter saying something other than a number at the end, or in a unit that isn't one of energy, leaves the
+    energy and cost out, with the end still told"""
+    hass.config.currency = "EUR"
+    add_plug(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
+    with priced(hass, {"type": "grid", "number_energy_price": 0.25, "entity_energy_price": None}):
+        await setup_power_watcher(hass, grace_period=120, end_message="{duration}|{energy}|{cost}")
+        await set_state(hass, POWER, "1800")
+        await tick(hass, freezer, 50 * 60)
+        hass.states.async_set(ENERGY, reading, {"unit_of_measurement": unit, "device_class": "energy"})
+        await set_state(hass, POWER, "0")
+        await tick(hass, freezer, 120)
+    assert calls[-1].data["message"] == "50 min||"
+
+
+async def test_energy_settings_unreadable_leave_the_cost_out(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    hass.config.currency = "EUR"
+    add_plug(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
+    hass.config.components.add("energy")
+
+    async def broken(_: HomeAssistant) -> None:
+        raise ValueError("energy settings corrupt")
+
+    with patch("homeassistant.components.energy.data.async_get_manager", broken):
+        await setup_power_watcher(hass, grace_period=120, end_message="{energy}|{cost}")
+        await wash(hass, freezer, 0.74)
+    assert calls[-1].data["message"] == "0.74 kWh|"
+
+
 async def test_nothing_told_that_isnt_known(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     calls = mock_supernotify(hass)
     hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
@@ -483,3 +519,6 @@ async def test_said_aloud(hass: HomeAssistant) -> None:
     hass.config.currency = "USD"
     assert speak_cost(hass, 1.5) == "1,50 $"
     assert spoken("📌 Done\n⏱️ 50 min\n\n· ok |") == "Done. 50 min. ok."
+    # pauses one after another, or with only a symbol between, are one pause
+    assert spoken("50 min · · 0.74 kWh | 📌 | €0.19") == "50 min, 0.74 kWh, €0.19."
+    assert spoken("📌\n· | ·") == ""
