@@ -559,6 +559,13 @@ class AppliancesOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_power(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
+            power = user_input[CONF_POWER_ENTITY]
+            # the sensor it's now watched through is the one it's configured by, so it's neither offered nor added
+            # again, unless that's another appliance's own
+            if power != self.config_entry.unique_id and not any(
+                entry.unique_id == power for entry in self.hass.config_entries.async_entries(DOMAIN, include_ignore=True)
+            ):
+                self.hass.config_entries.async_update_entry(self.config_entry, unique_id=power)
             return self.async_create_entry(data=self._settings | user_input)
         return self.async_show_form(
             step_id=STEP_POWER,
