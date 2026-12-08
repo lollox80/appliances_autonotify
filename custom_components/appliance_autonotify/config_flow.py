@@ -120,6 +120,7 @@ DEFAULT_CHOICES: dict[str, Any] = {
 # settings on the form only for an appliance that has what they're for, known only while it's running, so kept as
 # they were when the form is shown without them
 SHOWN_IF_RUNNING: tuple[str, ...] = (
+    CONF_NOTIFY_PHASE,
     CONF_NOTIFY_PROBLEM,
     CONF_SNAPSHOT,
     CONF_LIVE_COUNT,

@@ -605,6 +605,22 @@ async def test_phases_are_notified_for_an_oven_unless_turned_off(hass: HomeAssis
     assert "notify_phase" not in schema(result)
 
 
+async def test_phase_setting_kept_when_saved_while_it_isnt_running(hass: HomeAssistant) -> None:
+    mock_supernotify(hass)
+    assert await async_setup_component(hass, "notify", {})
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Oven", unique_id="gone", data={"device_id": "gone"}, options={"notify_phase": False}
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    # not known to have phases while it isn't running, so not on the form
+    assert "notify_phase" not in schema(result)
+    await hass.config_entries.options.async_configure(result["flow_id"], {"start": {}, "end": {}, "notify": {}})
+    assert entry.options == {"notify_phase": False}
+
+
 async def test_dashboard_is_chosen_from_those_there_are(hass: HomeAssistant) -> None:
     appliance = add_appliance(hass)
     mock_supernotify(hass)
