@@ -1078,6 +1078,40 @@ async def setup_power_watcher(hass: HomeAssistant, title: str = "Washer", **opti
     return entry
 
 
+async def test_action_required_shown_quietly_on_the_live_activity(hass: HomeAssistant) -> None:
+    """Waiting for something to be done, as Home Connect says, is the same cycle: shown quietly on the Live Activity,
+    the once however often it's said, and back to what it said as it carries on"""
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+    await set_state(hass, appliance.cycle, "run")
+    for state in ("actionrequired", "run", "actionrequired", "actionrequired"):
+        await set_state(hass, appliance.cycle, state)
+    assert [(call.data["message"], call.data["extra_data"].get("silent")) for call in calls] == [
+        ("Dishwasher started", None),
+        ("actionrequired", True),
+        ("Dishwasher started", True),
+        ("actionrequired", True),
+    ]
+    assert all(call.data["extra_data"].get("live_update") for call in calls)
+    # and over as usual from there
+    await set_state(hass, appliance.cycle, "finished")
+    assert [call.data["message"] for call in calls[4:]] == ["Dishwasher is finished", "Dishwasher is finished"]
+
+
+async def test_action_required_without_supernotify_sends_nothing_more(hass: HomeAssistant) -> None:
+    """With no Live Activity to bring up to date, only the start and the end are told"""
+    appliance = add_appliance(hass)
+    er.async_get(hass).async_get_or_create("notify", "mobile_app", "phone", suggested_object_id="phone")
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+    sent = async_mock_service(hass, "notify", "send_message")
+    for state in ("run", "actionrequired", "run", "finished"):
+        await set_state(hass, appliance.cycle, state)
+    assert [call.data["message"] for call in sent] == ["Dishwasher started", "Dishwasher is finished"]
+
+
 async def pass_time(hass: HomeAssistant, seconds: float) -> None:
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
     await hass.async_block_till_done()
