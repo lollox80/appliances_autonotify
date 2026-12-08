@@ -1866,8 +1866,8 @@ class HomeConnectWatcher(ApplianceWatcher):
             )
 
     def _paused(self) -> bool:
-        state = self._cycle_state()
-        return state is not None and state.state in STATES_PAUSED
+        # as every integration has it, LG ThinQ saying `paused` as well as `pause`
+        return self._cycle_value(self._cycle_state()) in STATES_PAUSED
 
     async def _temperature_changed(self, event: Event[EventStateChangedData]) -> None:
         if not self.running:
