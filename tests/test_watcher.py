@@ -15,7 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from custom_components.appliance_autonotify import live_options
+from custom_components.appliance_autonotify import async_migrate_entry, live_options
 from custom_components.appliance_autonotify.const import (
     ANDROID_CHANNEL,
     CYCLE_SETTLE,
@@ -904,6 +904,29 @@ async def test_live_activity_cleared_on_delivery_known_only_by_its_switch(hass: 
     assert len(calls) == 3
     assert calls[1].data["delivery"] == ["mobile_push"]
     assert calls[1].data["extra_data"]["mobile_push_clear_notification"] is True
+
+
+async def test_run_said_again_while_the_start_waits_is_told_once(hass: HomeAssistant) -> None:
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+
+    with patch("custom_components.appliance_autonotify.watcher.START_SETTLE", 0.2):
+        for state in ("run", "actionrequired", "run"):
+            hass.states.async_set(appliance.cycle, state)
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.3)
+        await hass.async_block_till_done()
+    assert [call.data["message"] for call in calls] == ["Dishwasher started"]
+
+
+async def test_settings_of_a_later_version_are_left_alone(hass: HomeAssistant) -> None:
+    """Saved by a later major version, as after a downgrade: not loaded, and not rewritten by guesswork"""
+    entry = MockConfigEntry(domain=DOMAIN, title="Washer", version=2, data={"type": "power"}, options={"later": True})
+    entry.add_to_hass(hass)
+    assert not await async_migrate_entry(hass, entry)
+    assert (entry.version, dict(entry.options)) == (2, {"later": True})
 
 
 async def test_cycle_ends_without_finished_state(hass: HomeAssistant) -> None:
