@@ -12,13 +12,14 @@ from homeassistant.util import dt as dt_util
 from custom_components.appliance_autonotify.const import (
     CYCLE_SETTLE,
     CYCLE_STORE_VERSION,
+    VACUUM_COMPLETE_SETTLE,
     VACUUM_MIDWAY_SETTLE,
     VACUUM_SETTLE,
 )
 from tests.ha_testing import MockConfigEntry
 
 from .conftest import add_appliance, mock_supernotify, setup_watcher
-from .test_vacuum import add_vacuum, setup_vacuum
+from .test_vacuum import add_running, add_vacuum, setup_vacuum
 from .test_watcher import PIZZA, ended, pass_time, set_state, set_temperature, setup_power_watcher, start_oven
 
 if TYPE_CHECKING:
@@ -324,6 +325,29 @@ async def test_vacuum_end_waited_for_while_not_yet_heard_from(hass: HomeAssistan
     assert entry.runtime_data.running
     await set_state(hass, vacuum, "docked")
     await wait(hass, freezer, VACUUM_SETTLE - 60 - 1)
+    assert len(calls) == started
+    await wait(hass, freezer, 1)
+    assert messages(calls)[started:] == ["Bruno is finished", "Bruno is finished"]
+
+
+async def test_vacuum_held_open_and_done_while_off(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Back on its dock with its running sensor still on, so held open, and that gone off by the time Home Assistant is
+    back: done by its own account, so over as soon as it would have been had it gone off with Home Assistant running"""
+    device_id, vacuum = add_vacuum(hass)
+    cleaning = add_running(hass, device_id, "cleaning")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    hass.states.async_set(cleaning, "off")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await set_state(hass, cleaning, "on")
+    await wait(hass, freezer, 600)
+    await set_state(hass, vacuum, "returning")
+    await set_state(hass, vacuum, "docked")
+    started = len(calls)
+
+    await restart_as(hass, entry, freezer, cleaning, "off", off_for=60)
+    await wait(hass, freezer, VACUUM_COMPLETE_SETTLE - 1)
     assert len(calls) == started
     await wait(hass, freezer, 1)
     assert messages(calls)[started:] == ["Bruno is finished", "Bruno is finished"]

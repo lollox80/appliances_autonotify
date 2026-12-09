@@ -2392,7 +2392,8 @@ class VacuumWatcher(ApplianceWatcher):
         self._set_off = _time(phase.get("set_off"))
         self._job = phase.get("job") if phase.get("job") in self._runnings else None
         job = self._known(self._job)
-        if job is not None and job.state != STATE_ON:
+        done_while_off = job is not None and job.state != STATE_ON
+        if done_while_off:
             # done by its own account while Home Assistant was off
             self._job = None
             self._complete = True
@@ -2401,7 +2402,9 @@ class VacuumWatcher(ApplianceWatcher):
         due = _time(self._restored.get("end_due"))
         activity = state.state if state is not None else None
         context = Context()
-        if kind is not None and due is not None and self._still_waiting(kind, activity):
+        # held open for a running sensor that has since gone off, back on its dock, there's nothing left to hold it for
+        released = kind == VACUUM_HELD_KIND and done_while_off and activity in VACUUM_DONE
+        if kind is not None and due is not None and not released and self._still_waiting(kind, activity):
             self._wait_till(self._stuck_for_good if kind == VACUUM_ERROR else self._settled, kind, context, due)
         elif activity == VACUUM_ERROR:
             self._wait(self._stuck_for_good, VACUUM_ERROR, context)
