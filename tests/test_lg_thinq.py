@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
 from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -159,6 +160,32 @@ async def test_washer_cycle(hass: HomeAssistant, freezer) -> None:
     await set_state(hass, laundry["current_state"], "power_off")
     await pass_time(hass, PROGRESS_TICK)
     assert len(calls) == sent
+
+
+@pytest.mark.parametrize("paused", ["pause", "paused"])
+async def test_no_counting_down_while_paused(hass: HomeAssistant, freezer, paused: str) -> None:
+    """Either of the states LG ThinQ has for a pause stops the countdown, and going again starts it again"""
+    freezer.move_to(NOW)
+    laundry = washer(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(laundry["current_state"], "initial")
+    hass.states.async_set(laundry["total"], "60", {"unit_of_measurement": "min"})
+    hass.states.async_set(laundry["remain"], (NOW + timedelta(minutes=45)).isoformat())
+    await setup_appliance(hass, laundry["device_id"])
+    await set_state(hass, laundry["current_state"], "rinsing")
+    assert calls[-1].data["extra_data"]["chronometer"]
+
+    sent = len(calls)
+    await set_state(hass, laundry["current_state"], paused)
+    assert len(calls) > sent
+    extra = calls[-1].data["extra_data"]
+    assert "chronometer" not in extra
+    assert "when" not in extra
+
+    sent = len(calls)
+    await set_state(hass, laundry["current_state"], "spinning")
+    assert len(calls) > sent
+    assert calls[-1].data["extra_data"]["chronometer"]
 
 
 async def test_dryer_putting_its_finish_back(hass: HomeAssistant, freezer) -> None:

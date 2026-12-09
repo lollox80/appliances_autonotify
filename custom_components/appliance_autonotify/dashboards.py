@@ -35,8 +35,10 @@ def matching_dashboard(hass: HomeAssistant, name: str, kind: str | None) -> str 
     """The one dashboard named for the appliance, or failing that the one named for its type, such as "Washing
     Machine" for a washer, by its title or its path, and None where there's none or no telling which"""
     found = {path: title for path, title in dashboards(hass).items() if path != DEFAULT_DASHBOARD}
+    # a name with no latin letters or digits, as in Cyrillic or Chinese, says nothing of which dashboard is its own
+    plain = _plain(name)
     tiers = [
-        [path for path, title in found.items() if _plain(name) in (_plain(title), _plain(path))],
+        [path for path, title in found.items() if plain and plain in (_plain(title), _plain(path))],
         [
             path
             for path, title in found.items()

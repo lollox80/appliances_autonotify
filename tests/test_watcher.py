@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -12,9 +12,10 @@ from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import Context, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from custom_components.appliance_autonotify import live_options
+from custom_components.appliance_autonotify import async_migrate_entry, live_options
 from custom_components.appliance_autonotify.const import (
     ANDROID_CHANNEL,
     CYCLE_SETTLE,
@@ -652,6 +653,34 @@ async def test_oven_already_hot_is_not_warming_up(hass: HomeAssistant) -> None:
     assert all(c.data["extra_data"]["silent"] for c in calls[1:])
 
 
+async def test_oven_found_hot_once_its_temperature_is_known(hass: HomeAssistant) -> None:
+    """Hot already by the time its setpoint is known: not told as up to heat, nor taken to be warming up again as its
+    temperature then dips"""
+    oven, calls, _entry = await start_oven(hass, target="unavailable", current="210")
+    cavity = oven.others["oven_current_cavity_temperature"]
+    await set_temperature(hass, oven.others["setpoint_temperature"], "200")
+    await set_temperature(hass, cavity, "180")
+    assert "Oven is pre-heated" not in [c.data["message"] for c in calls]
+    assert not any("Pre-heating" in c.data["message"] for c in calls)
+
+
+async def test_oven_up_to_heat_without_supernotify(hass: HomeAssistant) -> None:
+    oven = add_appliance(hass, "Oven", "NEFF-2", oven=True)
+    hass.states.async_set(oven.cycle, "ready")
+    await set_temperature(hass, oven.others["setpoint_temperature"], "200")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "20")
+    assert await async_setup_component(hass, "notify", {})
+    await setup_watcher(hass, oven, {"targets": ["notify.phone"]})
+    calls = async_mock_service(hass, "notify", "send_message")
+    await set_state(hass, oven.cycle, "run")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "104")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "201")
+    # told the once, however its temperature then wanders
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "190")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "202")
+    assert [c.data["message"] for c in calls] == ["Oven is pre-heated"]
+
+
 async def test_oven_on_at_startup_is_not_warming_up(hass: HomeAssistant) -> None:
     # there's no knowing whether it has been up to heat
     oven, calls, _entry = await start_oven(hass, cycle="run")
@@ -736,6 +765,16 @@ async def test_no_dashboard_is_chosen_when_several_match(hass: HomeAssistant) ->
     mock_dashboards(hass)
     mock_dashboard(hass, "dashboard-dishes", "Dishwasher")
     mock_dashboard(hass, "dashboard-dishwasher", "Kitchen")
+    entry = await setup_watcher(hass, appliance)
+    assert entry.options == {}
+    assert entry.data["dashboard_found"] is True
+
+
+async def test_no_dashboard_is_chosen_for_a_name_in_another_script(hass: HomeAssistant) -> None:
+    # a name with no latin letters or digits isn't the title of every dashboard with none either
+    appliance = add_appliance(hass, name="Посудомойка")
+    mock_dashboards(hass)
+    mock_dashboard(hass, "dashboard-kukhnia", "Кухня")
     entry = await setup_watcher(hass, appliance)
     assert entry.options == {}
     assert entry.data["dashboard_found"] is True
@@ -865,6 +904,29 @@ async def test_live_activity_cleared_on_delivery_known_only_by_its_switch(hass: 
     assert len(calls) == 3
     assert calls[1].data["delivery"] == ["mobile_push"]
     assert calls[1].data["extra_data"]["mobile_push_clear_notification"] is True
+
+
+async def test_run_said_again_while_the_start_waits_is_told_once(hass: HomeAssistant) -> None:
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+
+    with patch("custom_components.appliance_autonotify.watcher.START_SETTLE", 0.2):
+        for state in ("run", "actionrequired", "run"):
+            hass.states.async_set(appliance.cycle, state)
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.3)
+        await hass.async_block_till_done()
+    assert [call.data["message"] for call in calls] == ["Dishwasher started"]
+
+
+async def test_settings_of_a_later_version_are_left_alone(hass: HomeAssistant) -> None:
+    """Saved by a later major version, as after a downgrade: not loaded, and not rewritten by guesswork"""
+    entry = MockConfigEntry(domain=DOMAIN, title="Washer", version=2, data={"type": "power"}, options={"later": True})
+    entry.add_to_hass(hass)
+    assert not await async_migrate_entry(hass, entry)
+    assert (entry.version, dict(entry.options)) == (2, {"later": True})
 
 
 async def test_cycle_ends_without_finished_state(hass: HomeAssistant) -> None:
@@ -1066,6 +1128,40 @@ async def setup_power_watcher(hass: HomeAssistant, title: str = "Washer", **opti
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
+
+
+async def test_action_required_shown_quietly_on_the_live_activity(hass: HomeAssistant) -> None:
+    """Waiting for something to be done, as Home Connect says, is the same cycle: shown quietly on the Live Activity,
+    the once however often it's said, and back to what it said as it carries on"""
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+    await set_state(hass, appliance.cycle, "run")
+    for state in ("actionrequired", "run", "actionrequired", "actionrequired"):
+        await set_state(hass, appliance.cycle, state)
+    assert [(call.data["message"], call.data["extra_data"].get("silent")) for call in calls] == [
+        ("Dishwasher started", None),
+        ("actionrequired", True),
+        ("Dishwasher started", True),
+        ("actionrequired", True),
+    ]
+    assert all(call.data["extra_data"].get("live_update") for call in calls)
+    # and over as usual from there
+    await set_state(hass, appliance.cycle, "finished")
+    assert [call.data["message"] for call in calls[4:]] == ["Dishwasher is finished", "Dishwasher is finished"]
+
+
+async def test_action_required_without_supernotify_sends_nothing_more(hass: HomeAssistant) -> None:
+    """With no Live Activity to bring up to date, only the start and the end are told"""
+    appliance = add_appliance(hass)
+    er.async_get(hass).async_get_or_create("notify", "mobile_app", "phone", suggested_object_id="phone")
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+    sent = async_mock_service(hass, "notify", "send_message")
+    for state in ("run", "actionrequired", "run", "finished"):
+        await set_state(hass, appliance.cycle, state)
+    assert [call.data["message"] for call in sent] == ["Dishwasher started", "Dishwasher is finished"]
 
 
 async def pass_time(hass: HomeAssistant, seconds: float) -> None:
@@ -1550,7 +1646,7 @@ async def test_live_activity_takes_itself_away_after_the_finish(hass: HomeAssist
     await set_state(hass, appliance.finish_time, "2026-11-16T20:02:00+00:00")
     await set_state(hass, appliance.progress, "97")
     extra = calls[-1].data["extra_data"]
-    assert extra["when"] == int(dt_util.parse_datetime("2026-11-16T20:02:00+00:00").timestamp())
+    assert extra["when"] == int(datetime.fromisoformat("2026-11-16T20:02:00+00:00").timestamp())
     assert extra["timeout"] == 7 * 60 + LIVE_TIMEOUT_MARGIN
 
     # still going past its finish, each update puts it off again from then

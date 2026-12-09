@@ -403,6 +403,11 @@ class ApplianceWatcher:
             # being offline however long ago it was kept, to tell it's back rather than tell it's offline again
             self._restored = {"offline": offline}
             self._kept = {"offline": offline}
+        if self.offline_after:
+            # taken up before anything is kept again as the cycle is carried on with, so it's kept with it
+            restored: dict[str, Any] = self._restored.get("offline") or {}
+            self.offline_since = _time(restored.get("since"))
+            self.offline_told = bool(restored.get("told"))
         # written straight away, rather than a moment later, as the appliance is unloaded or Home Assistant stops
         self.entry.async_on_unload(self._flush)
         self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._stopping))
@@ -506,11 +511,9 @@ class ApplianceWatcher:
     @callback
     def async_watch_health(self) -> None:
         """Tell when the appliance has been unavailable for longer than chosen, and when it's back, if chosen"""
-        kept: dict[str, Any] = self._restored.get("offline") or {}
         if not self.offline_after or not (entity_ids := self._health_entity_ids()):
+            self.offline_since, self.offline_told = None, False
             return
-        self.offline_since = _time(kept.get("since"))
-        self.offline_told = bool(kept.get("told"))
         self.entry.async_on_unload(async_track_state_change_event(self.hass, entity_ids, self._availability_changed))
         self.entry.async_on_unload(self._stop_offline_wait)
         self.entry.async_create_background_task(
@@ -1863,8 +1866,8 @@ class HomeConnectWatcher(ApplianceWatcher):
             )
 
     def _paused(self) -> bool:
-        state = self._cycle_state()
-        return state is not None and state.state in STATES_PAUSED
+        # as every integration has it, LG ThinQ saying `paused` as well as `pause`
+        return self._cycle_value(self._cycle_state()) in STATES_PAUSED
 
     async def _temperature_changed(self, event: Event[EventStateChangedData]) -> None:
         if not self.running:
@@ -2389,7 +2392,8 @@ class VacuumWatcher(ApplianceWatcher):
         self._set_off = _time(phase.get("set_off"))
         self._job = phase.get("job") if phase.get("job") in self._runnings else None
         job = self._known(self._job)
-        if job is not None and job.state != STATE_ON:
+        done_while_off = job is not None and job.state != STATE_ON
+        if done_while_off:
             # done by its own account while Home Assistant was off
             self._job = None
             self._complete = True
@@ -2398,7 +2402,9 @@ class VacuumWatcher(ApplianceWatcher):
         due = _time(self._restored.get("end_due"))
         activity = state.state if state is not None else None
         context = Context()
-        if kind is not None and due is not None and self._still_waiting(kind, activity):
+        # held open for a running sensor that has since gone off, back on its dock, there's nothing left to hold it for
+        released = kind == VACUUM_HELD_KIND and done_while_off and activity in VACUUM_DONE
+        if kind is not None and due is not None and not released and self._still_waiting(kind, activity):
             self._wait_till(self._stuck_for_good if kind == VACUUM_ERROR else self._settled, kind, context, due)
         elif activity == VACUUM_ERROR:
             self._wait(self._stuck_for_good, VACUUM_ERROR, context)
@@ -2572,6 +2578,8 @@ class VacuumWatcher(ApplianceWatcher):
             return
         old_state = event.data["old_state"]
         if state in VACUUM_DONE:
+            # no longer away from its dock, even if its integration then says it's paused there
+            self._forget_paused()
             if self._job is not None:
                 # back, but with its cleaning not over by its own account, as when it recharges to carry on
                 if self._pending != VACUUM_HELD_KIND:

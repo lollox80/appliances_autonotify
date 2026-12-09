@@ -10,7 +10,7 @@ import pytest
 import voluptuous as vol
 from homeassistant.const import CONF_DEVICE_ID, EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 
@@ -373,6 +373,64 @@ async def test_part_dropping_out_isnt_told_again(hass: HomeAssistant, freezer: F
     hass.states.async_set(part, "5", low)
     await hass.async_block_till_done()
     assert [c.data["message"] for c in maintenance_calls(calls)] == ["Filter lifespan at 5%"]
+
+
+@pytest.mark.parametrize("reading", ["nan", "inf", "-inf"])
+async def test_part_reading_no_number_isnt_replaced(hass: HomeAssistant, freezer: FrozenDateTimeFactory, reading: str) -> None:
+    """A life left of `nan` or `inf`, as a sensor may say, is no reading, as when unavailable, not a new part (T-008)"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    part = add_lifespan(hass, device_id, "filter", "50")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    await setup_vacuum(hass, device_id, maintenance=True)
+    low = {"unit_of_measurement": "%", "friendly_name": "Bruno Filter lifespan"}
+    hass.states.async_set(part, "5", low)
+    await hass.async_block_till_done()
+    hass.states.async_set(part, reading, low)
+    await clean(hass, freezer, vacuum)
+    hass.states.async_set(part, "5", low)
+    await hass.async_block_till_done()
+    assert [c.data["message"] for c in maintenance_calls(calls)] == ["Filter lifespan at 5%"]
+
+
+async def test_part_reset_button_failing_still_done(hass: HomeAssistant, caplog: pytest.LogCaptureFixture) -> None:
+    """The integration's reset button failing, as with a robot off its cloud, leaves the part done here all the same,
+    off the list till it reads as replaced, with the failure logged rather than the action failing"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    add_lifespan(hass, device_id, "filter", "4")
+    pressed: list[ServiceCall] = []
+
+    async def fail(call: ServiceCall) -> None:
+        pressed.append(call)
+        raise HomeAssistantError("robot offline")
+
+    hass.services.async_register("button", "press", fail)
+    mock_supernotify(hass)
+    await setup_list(hass)
+    hass.states.async_set(vacuum, "docked")
+    entry = await setup_vacuum(hass, device_id, maintenance=True)
+    assert [i["summary"] for i in await items(hass)] == ["Bruno: Filter lifespan"]
+    await hass.services.async_call(DOMAIN, "reset_maintenance", {"config_entry_id": entry.entry_id}, blocking=True)
+    assert [c.data["entity_id"] for c in pressed] == ["button.bruno_reset_filter"]
+    assert await items(hass) == []
+    assert "Resetting button.bruno_reset_filter failed" in caplog.text
+
+
+@pytest.mark.parametrize("reading", ["unknown", "", "low"])
+async def test_part_reading_no_number_isnt_due(hass: HomeAssistant, reading: str) -> None:
+    """A life left that isn't a number puts nothing on the list, and isn't told of"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    part = add_lifespan(hass, device_id, "filter", reading)
+    calls = mock_supernotify(hass)
+    await setup_list(hass)
+    hass.states.async_set(vacuum, "docked")
+    await setup_vacuum(hass, device_id, maintenance=True)
+    assert await items(hass) == []
+    assert maintenance_calls(calls) == []
+    # a number again, and low, it's due
+    hass.states.async_set(part, "5", {"unit_of_measurement": "%", "friendly_name": "Bruno Filter lifespan"})
+    await hass.async_block_till_done()
+    assert [i["summary"] for i in await items(hass)] == ["Bruno: Filter lifespan"]
 
 
 async def test_parts_reset_only_when_due(hass: HomeAssistant) -> None:

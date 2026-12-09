@@ -12,6 +12,8 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.appliance_autonotify.const import (
     DOMAIN,
+    NAME_PLACEHOLDER,
+    PAUSED_MESSAGES,
     VACUUM_BLIP_SETTLE,
     VACUUM_COMPLETE_SETTLE,
     VACUUM_HELD_SETTLE,
@@ -440,6 +442,46 @@ async def test_vacuum_paused_on_its_dock_is_not_told(hass: HomeAssistant, freeze
     await set_state(hass, vacuum, "paused")
     await advance(hass, freezer, VACUUM_PAUSE_REMIND)
     assert [call.data["message"] for call in told(calls)] == ["Bruno started", "Bruno is finished", "Bruno is finished"]
+
+
+async def test_vacuum_paused_then_docked_is_not_told_as_away(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Paused out cleaning, then back on its dock, where its integration says paused again, as an Ecovacs does, with
+    a wait for the end longer than the one to tell of a pause: it's no longer away from its dock"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    await setup_vacuum(hass, device_id, grace_period=2700)
+
+    await set_state(hass, vacuum, "cleaning")
+    await advance(hass, freezer, 600)
+    await set_state(hass, vacuum, "paused")
+    await advance(hass, freezer, 60)
+    await set_state(hass, vacuum, "docked")
+    await advance(hass, freezer, 120)
+    await set_state(hass, vacuum, "paused")
+    await advance(hass, freezer, VACUUM_PAUSE_REMIND)
+    assert [call.data["message"] for call in told(calls)] == ["Bruno started"]
+    await advance(hass, freezer, 2700)
+    assert [call.data["message"] for call in told(calls)] == ["Bruno started", "Bruno is finished", "Bruno is finished"]
+
+
+async def test_vacuum_left_paused_without_supernotify(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Left paused is told to the chosen notify entities too, in Home Assistant's language, and with nothing to take
+    back once it goes on"""
+    hass.config.language = "it"
+    device_id, vacuum = add_vacuum(hass)
+    hass.states.async_set(vacuum, "docked")
+    await setup_vacuum(hass, device_id, targets=["notify.phone"])
+    calls = async_mock_service(hass, "notify", "send_message")
+
+    await set_state(hass, vacuum, "cleaning")
+    await set_state(hass, vacuum, "paused")
+    await advance(hass, freezer, VACUUM_PAUSE_REMIND)
+    paused = PAUSED_MESSAGES["it"].replace(NAME_PLACEHOLDER, "Bruno").replace("{minutes}", "30")
+    assert [call.data["message"] for call in calls] == [paused]
+
+    await set_state(hass, vacuum, "cleaning")
+    assert len(calls) == 1
 
 
 async def test_vacuum_cleaning_through_a_restart(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
