@@ -12,6 +12,7 @@ from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import Context, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.appliance_autonotify import live_options
@@ -650,6 +651,34 @@ async def test_oven_already_hot_is_not_warming_up(hass: HomeAssistant) -> None:
     await set_temperature(hass, cavity, "205")
     assert [c.data["message"] for c in calls[1:]] == [f"{PIZZA}, 190°C", f"{PIZZA}, 205°C"]
     assert all(c.data["extra_data"]["silent"] for c in calls[1:])
+
+
+async def test_oven_found_hot_once_its_temperature_is_known(hass: HomeAssistant) -> None:
+    """Hot already by the time its setpoint is known: not told as up to heat, nor taken to be warming up again as its
+    temperature then dips"""
+    oven, calls, _entry = await start_oven(hass, target="unavailable", current="210")
+    cavity = oven.others["oven_current_cavity_temperature"]
+    await set_temperature(hass, oven.others["setpoint_temperature"], "200")
+    await set_temperature(hass, cavity, "180")
+    assert "Oven is pre-heated" not in [c.data["message"] for c in calls]
+    assert not any("Pre-heating" in c.data["message"] for c in calls)
+
+
+async def test_oven_up_to_heat_without_supernotify(hass: HomeAssistant) -> None:
+    oven = add_appliance(hass, "Oven", "NEFF-2", oven=True)
+    hass.states.async_set(oven.cycle, "ready")
+    await set_temperature(hass, oven.others["setpoint_temperature"], "200")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "20")
+    assert await async_setup_component(hass, "notify", {})
+    await setup_watcher(hass, oven, {"targets": ["notify.phone"]})
+    calls = async_mock_service(hass, "notify", "send_message")
+    await set_state(hass, oven.cycle, "run")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "104")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "201")
+    # told the once, however its temperature then wanders
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "190")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "202")
+    assert [c.data["message"] for c in calls] == ["Oven is pre-heated"]
 
 
 async def test_oven_on_at_startup_is_not_warming_up(hass: HomeAssistant) -> None:
