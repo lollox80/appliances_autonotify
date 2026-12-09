@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -13,6 +14,7 @@ from custom_components.appliance_autonotify.const import (
     CYCLE_SETTLE,
     CYCLE_STORE_VERSION,
     VACUUM_COMPLETE_SETTLE,
+    VACUUM_HELD_SETTLE,
     VACUUM_MIDWAY_SETTLE,
     VACUUM_SETTLE,
 )
@@ -348,6 +350,38 @@ async def test_vacuum_held_open_and_done_while_off(hass: HomeAssistant, freezer:
 
     await restart_as(hass, entry, freezer, cleaning, "off", off_for=60)
     await wait(hass, freezer, VACUUM_COMPLETE_SETTLE - 1)
+    assert len(calls) == started
+    await wait(hass, freezer, 1)
+    assert messages(calls)[started:] == ["Bruno is finished", "Bruno is finished"]
+
+
+@pytest.mark.parametrize(
+    ("running_by_then", "over_after"), [("on", VACUUM_HELD_SETTLE), ("off", VACUUM_COMPLETE_SETTLE)], ids=["held", "done"]
+)
+async def test_vacuum_with_a_running_sensor_back_on_its_dock_while_off(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, running_by_then: str, over_after: int
+) -> None:
+    """Out cleaning as Home Assistant stopped and docked by the time it's back: held open while its running sensor is
+    still on, as when it recharges to carry on, or over soon where that has gone off"""
+    device_id, vacuum = add_vacuum(hass)
+    cleaning = add_running(hass, device_id, "cleaning")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    hass.states.async_set(cleaning, "off")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await set_state(hass, cleaning, "on")
+    await wait(hass, freezer, 600)
+    started = len(calls)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(vacuum, "docked")
+    hass.states.async_set(cleaning, running_by_then)
+    freezer.tick(60)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await wait(hass, freezer, over_after - 1)
     assert len(calls) == started
     await wait(hass, freezer, 1)
     assert messages(calls)[started:] == ["Bruno is finished", "Bruno is finished"]
