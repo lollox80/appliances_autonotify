@@ -1432,6 +1432,21 @@ async def test_remind_me_later(hass: HomeAssistant, freezer) -> None:
     assert len(calls) == 4
 
 
+async def test_no_reminder_asked_for_once_running_again(hass: HomeAssistant, freezer) -> None:
+    calls = mock_supernotify(hass)
+    hass.states.async_set("sensor.washer_power", "0", {"unit_of_measurement": "W"})
+    entry = await setup_power_watcher(hass)
+    await finish_power_cycle(hass, freezer)
+    await set_state(hass, "sensor.washer_power", "1800")
+    told = len(calls)
+
+    # a button left from the last cycle, pressed once the next one has started
+    await press(hass, f"APPLIANCE_REMIND_{entry.entry_id}")
+    freezer.tick(30 * 60)
+    await pass_time(hass, 0)
+    assert len(calls) == told
+
+
 async def test_switch_off_once_finished(hass: HomeAssistant, freezer, caplog) -> None:
     calls = mock_supernotify(hass)
     switched = async_mock_service(hass, "switch", "turn_off")

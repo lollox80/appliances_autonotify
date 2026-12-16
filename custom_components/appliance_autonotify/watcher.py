@@ -1067,6 +1067,9 @@ class ApplianceWatcher:
                 extra_data={"mobile_push_notification_tag": self.end_tag, "mobile_push_clear_notification": True},
             )
         elif action == f"{ACTION_REMIND}{self.entry.entry_id}":
+            if self.running:
+                # as above, and the reminder would say the cycle under way is finished
+                return
             self._remind_in(self._snooze_minutes(), event.context)
         elif action == f"{ACTION_SWITCH_OFF}{self.entry.entry_id}" and self._switchable():
             if self.running:
