@@ -1438,10 +1438,13 @@ async def test_no_reminder_asked_for_once_running_again(hass: HomeAssistant, fre
     entry = await setup_power_watcher(hass)
     await finish_power_cycle(hass, freezer)
     await set_state(hass, "sensor.washer_power", "1800")
-    told = len(calls)
 
     # a button left from the last cycle, pressed once the next one has started
     await press(hass, f"APPLIANCE_REMIND_{entry.entry_id}")
+
+    # so nothing to come of it, even with this one over by when it would have been
+    await finish_power_cycle(hass, freezer)
+    told = len(calls)
     freezer.tick(30 * 60)
     await pass_time(hass, 0)
     assert len(calls) == told
