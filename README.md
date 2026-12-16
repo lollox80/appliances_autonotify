@@ -221,7 +221,7 @@ With a *Reminder* set in the *End message* section, the end notification is sent
 
 Nothing is tracked until it's asked for. For an appliance with something to maintain, the first end notification has one more button, *Track Maintenance*, which turns it on, as does *Track maintenance* in its settings. Either way it's offered only the once. Where the end notification already has three buttons, which is all Android shows, it takes the place of *Remind Later* on that one notification.
 
-![Switch on Maintenance](./assets/images/track_maint.png)
+![Switch on Maintenance](docs/assets/images/track_maint.png)
 
 Once on, each finished cycle is counted, and the appliance starts with a set of items for its type, each due after a number of cycles, to change or take out (0) in the *Maintenance* section of its settings:
 
