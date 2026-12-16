@@ -46,7 +46,7 @@ Any other appliance can be added by hand if it has a power monitor, such as a sm
 ## What You Need
 
 - Home Assistant 2026.5 or later
-- An appliance set up with the Home Connect, SmartThings or LocalThings integration, a robot vacuum of any make, or one with a power sensor
+- An appliance set up with the Home Connect, Home Connect Local, SmartThings, LocalThings, LG ThinQ or Miele integration, a robot vacuum of any make, or one with a power sensor
 - [Supernotify](https://supernotify.rhizomatics.org.uk), installed from Marketplace, for Live Activities and for anything beyond a plain notification.
   - Optional, however without Supernotify, it only sends a start and an end notification, to every phone with the Home Assistant app unless you choose other notify entities.
   - `v2.14.0` recommended as minimum, though most features will work with earlier releases
@@ -147,7 +147,7 @@ Nothing needs changing for notifications to work. Each appliance on the integrat
   - Supernotify required for these options
 - *Dashboard to open*
   - when a notification or the Live Activity is tapped.
-  - Can be any Home Assistant dashboard, use one for all appliances, or create a dashboard just for that appliance and hide it from the app side panel so it doesn't clutter up the ap
+  - Can be any Home Assistant dashboard, use one for all appliances, or create a dashboard just for that appliance and hide it from the app side panel so it doesn't clutter up the app
   - Set when the appliance is added to a dashboard named for it, such as "Dishwasher", or for its type, such as "Washing Machine" for a washer, by its title or its path, so long as there's only one that matches. Change it or clear it like any other setting, it isn't set again
 
 With *Notify start* or *Notify end* off, that notification isn't sent, but the Live Activity is still opened and closed, silently and on phones only. The dashboard is a choice of those in Home Assistant, never a URL to type in, so a notification can't be made to open anything else.
@@ -221,7 +221,7 @@ With a *Reminder* set in the *End message* section, the end notification is sent
 
 Nothing is tracked until it's asked for. For an appliance with something to maintain, the first end notification has one more button, *Track Maintenance*, which turns it on, as does *Track maintenance* in its settings. Either way it's offered only the once. Where the end notification already has three buttons, which is all Android shows, it takes the place of *Remind Later* on that one notification.
 
-![Switch on Maintenance](./assets/images/track_maint.png)
+![Switch on Maintenance](docs/assets/images/track_maint.png)
 
 Once on, each finished cycle is counted, and the appliance starts with a set of items for its type, each due after a number of cycles, to change or take out (0) in the *Maintenance* section of its settings:
 

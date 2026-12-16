@@ -1045,6 +1045,10 @@ class ApplianceWatcher:
     async def _remind(self, context: Context, now: datetime) -> None:
         self._cancel_reminder = None
         self._reminder_due = None
+        if self.running:
+            # set going again while Home Assistant was off, so with no start seen to stop the last cycle's reminders
+            self._save()
+            return
         self._reminders_sent += 1
         # Supernotify would drop the same message again as a duplicate
         await self._tell_end(_later(context), resend=True, reminder=True)
@@ -1067,6 +1071,9 @@ class ApplianceWatcher:
                 extra_data={"mobile_push_notification_tag": self.end_tag, "mobile_push_clear_notification": True},
             )
         elif action == f"{ACTION_REMIND}{self.entry.entry_id}":
+            if self.running:
+                # as above, and the reminder would say the cycle under way is finished
+                return
             self._remind_in(self._snooze_minutes(), event.context)
         elif action == f"{ACTION_SWITCH_OFF}{self.entry.entry_id}" and self._switchable():
             if self.running:
@@ -2144,6 +2151,7 @@ class PowerWatcher(ApplianceWatcher):
             # drawing power again, the same cycle or one not yet long enough to count, so with no end to wait for
             self._end_due = None
             self.cycle_stopped = None
+            self._stop_unseen = False
             if self.pending:
                 self._count(Context())
         elif drawing is False and (self.running or self.pending):
