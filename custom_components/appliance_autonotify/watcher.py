@@ -1045,6 +1045,10 @@ class ApplianceWatcher:
     async def _remind(self, context: Context, now: datetime) -> None:
         self._cancel_reminder = None
         self._reminder_due = None
+        if self.running:
+            # set going again while Home Assistant was off, so with no start seen to stop the last cycle's reminders
+            self._save()
+            return
         self._reminders_sent += 1
         # Supernotify would drop the same message again as a duplicate
         await self._tell_end(_later(context), resend=True, reminder=True)

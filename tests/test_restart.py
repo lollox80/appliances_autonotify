@@ -159,6 +159,30 @@ async def test_power_not_yet_a_cycle_counted_through_a_restart(hass: HomeAssista
     assert messages(calls) == ["Washer started"]
 
 
+async def test_no_reminder_of_the_last_cycle_once_started_again_while_off(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    calls = mock_supernotify(hass)
+    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
+    entry = await setup_power_watcher(hass, grace_period=120, reminder=20)
+    await set_state(hass, POWER, "1800")
+    await set_state(hass, POWER, "0")
+    await wait(hass, freezer, 120)
+    told = len(calls)
+
+    # emptied and set going again while Home Assistant was off
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(POWER, "1800", {"unit_of_measurement": "W"})
+    freezer.tick(60)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.running
+
+    await wait(hass, freezer, 20 * 60)
+    assert len(calls) == told
+
+
 async def test_vacuum_end_waited_for_through_a_restart(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     device_id, vacuum = add_vacuum(hass)
     calls = mock_supernotify(hass)
