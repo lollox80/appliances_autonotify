@@ -2144,6 +2144,7 @@ class PowerWatcher(ApplianceWatcher):
             # drawing power again, the same cycle or one not yet long enough to count, so with no end to wait for
             self._end_due = None
             self.cycle_stopped = None
+            self._stop_unseen = False
             if self.pending:
                 self._count(Context())
         elif drawing is False and (self.running or self.pending):

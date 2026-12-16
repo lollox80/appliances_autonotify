@@ -448,6 +448,31 @@ async def test_stopped_while_off_has_no_duration(hass: HomeAssistant, freezer: F
     assert calls[-1].data["message"] == "Washed\n⚡ 0.50 kWh"
 
 
+async def test_timed_once_drawing_again_after_two_restarts(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """At rest after one restart and drawing again by the end of the next, so it hadn't stopped, and is timed up to
+    when it's seen to"""
+    add_plug(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
+    entry = await setup_power_watcher(hass, grace_period=120, end_message="{duration}")
+    await set_state(hass, POWER, "1800")
+    await tick(hass, freezer, 10 * 60)
+
+    for power in ("0", "1800"):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        hass.states.async_set(POWER, power, {"unit_of_measurement": "W"})
+        freezer.tick(30)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    await tick(hass, freezer, 39 * 60)
+    meter_reads(hass, "100.5")
+    await set_state(hass, POWER, "0")
+    await tick(hass, freezer, 120)
+    assert calls[-1].data["message"] == "50 min"
+
+
 async def test_kept_by_a_version_without_totals_timed_from_its_start(
     hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
 ) -> None:
