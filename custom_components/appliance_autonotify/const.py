@@ -54,6 +54,15 @@ CONF_LIVE_DETAIL: Final[str] = "live_detail"
 # the longest title with all that's shown in it, past which the program and then the phase are left out, the
 # state being the least often there and the most worth knowing when it is
 LIVE_TITLE_ROOM: Final[int] = 40
+# how a Live Activity counts how far along it is, by percentage, or for a 3D printer by layer
+CONF_LIVE_COUNT: Final[str] = "live_count"
+LIVE_COUNT_PERCENT: Final[str] = "percent"
+LIVE_COUNT_LAYERS: Final[str] = "layers"
+LIVE_COUNTS: Final[tuple[str, ...]] = (LIVE_COUNT_PERCENT, LIVE_COUNT_LAYERS)
+# whether an appliance that reports a fault is told of when one stops it, for one that has a sensor of its faults
+CONF_NOTIFY_PROBLEM: Final[str] = "notify_problem"
+# whether a picture from the appliance's own camera goes with its end and its faults, for one with a camera
+CONF_SNAPSHOT: Final[str] = "snapshot"
 # the switch the title choice took over from, off being the name only
 CONF_PROGRAM_IN_TITLE: Final[str] = "program_in_title"
 # path of the dashboard opened by a tap on a notification, the app is opened where it was last if there's none
@@ -128,6 +137,20 @@ SUMMARY_PLACEHOLDERS: Final[tuple[str, ...]] = (
 SUMMARY_SEPARATOR: Final[str] = " · "
 # the summary line of the end message as it comes, the same in every language, each part left out where it isn't known
 END_SUMMARY: Final[str] = "\n⏱ {duration} · 📐 {area} · ⚡ {energy} · 💰 {cost}"
+# the filament a print took, and what it cost at the price per kilo chosen
+WEIGHT_PLACEHOLDER: Final[str] = "{weight}"
+LENGTH_PLACEHOLDER: Final[str] = "{length}"
+FILAMENT_COST_PLACEHOLDER: Final[str] = "{filament_cost}"
+# the price of a kilo of filament, in the currency of Home Assistant, 0 or unset for no cost
+CONF_FILAMENT_PRICE: Final[str] = "filament_price"
+# the bed temperature below which a finished print is ready to come off, 0 or unset for no notification of it
+CONF_COOLED_TEMPERATURE: Final[str] = "cooled_temperature"
+# hours the bed is waited for, one that never cools as far being left alone
+COOLING_WAIT: Final[float] = 6 * 3600
+COOLED_MESSAGES: Final[dict[str, str]] = {
+    "en": "Bed down to {temperature}, the print can come off",
+    "it": "Piatto sceso a {temperature}, la stampa si può staccare",
+}
 DEFAULT_TITLE: Final[str] = "{name}"
 # the texts of notifications, by the language of Home Assistant as for the buttons, English for any other, worded
 # so as not to depend on whether the appliance's name is masculine or feminine
@@ -259,18 +282,85 @@ DEFAULT_SNOOZE: Final[int] = 30
 ACTION_FINISHED: Final[str] = "APPLIANCE_FINISHED_"
 ACTION_REMIND: Final[str] = "APPLIANCE_REMIND_"
 ACTION_SWITCH_OFF: Final[str] = "APPLIANCE_SWITCH_OFF_"
+# buttons on the Live Activity of a robot vacuum, to pause it, let it carry on, or send it back to its dock
+ACTION_PAUSE: Final[str] = "APPLIANCE_PAUSE_"
+ACTION_RESUME: Final[str] = "APPLIANCE_RESUME_"
+ACTION_RETURN: Final[str] = "APPLIANCE_RETURN_"
 # by the language of Home Assistant, English for any other
 ACTION_TITLES: Final[dict[str, dict[str, str]]] = {
-    "en": {ACTION_FINISHED: "Finished", ACTION_REMIND: "Remind Later", ACTION_SWITCH_OFF: "Switch Off"},
+    "en": {
+        ACTION_FINISHED: "Finished",
+        ACTION_REMIND: "Remind Later",
+        ACTION_SWITCH_OFF: "Switch Off",
+        ACTION_PAUSE: "Pause",
+        ACTION_RESUME: "Resume",
+        ACTION_RETURN: "Return to Dock",
+    },
     # every language but English, which codespell knows nothing of: codespell:ignore-begin
-    "it": {ACTION_FINISHED: "Finito", ACTION_REMIND: "Ricordamelo dopo", ACTION_SWITCH_OFF: "Spegni presa"},
-    "de": {ACTION_FINISHED: "Erledigt", ACTION_REMIND: "Später erinnern", ACTION_SWITCH_OFF: "Steckdose aus"},
-    "nl": {ACTION_FINISHED: "Klaar", ACTION_REMIND: "Later herinneren", ACTION_SWITCH_OFF: "Stekker uit"},
-    "es": {ACTION_FINISHED: "Terminado", ACTION_REMIND: "Recordar más tarde", ACTION_SWITCH_OFF: "Apagar enchufe"},
-    "fr": {ACTION_FINISHED: "Terminé", ACTION_REMIND: "Me rappeler plus tard", ACTION_SWITCH_OFF: "Éteindre la prise"},
-    "pl": {ACTION_FINISHED: "Gotowe", ACTION_REMIND: "Przypomnij później", ACTION_SWITCH_OFF: "Wyłącz gniazdko"},
-    "zh": {ACTION_FINISHED: "已完成", ACTION_REMIND: "稍后提醒", ACTION_SWITCH_OFF: "关闭插座"},
-    "hi": {ACTION_FINISHED: "पूरा हुआ", ACTION_REMIND: "बाद में याद दिलाएं", ACTION_SWITCH_OFF: "प्लग बंद करें"},
+    "it": {
+        ACTION_FINISHED: "Finito",
+        ACTION_REMIND: "Ricordamelo dopo",
+        ACTION_SWITCH_OFF: "Spegni presa",
+        ACTION_PAUSE: "Pausa",
+        ACTION_RESUME: "Riprendi",
+        ACTION_RETURN: "Torna alla base",
+    },
+    "de": {
+        ACTION_FINISHED: "Erledigt",
+        ACTION_REMIND: "Später erinnern",
+        ACTION_SWITCH_OFF: "Steckdose aus",
+        ACTION_PAUSE: "Pause",
+        ACTION_RESUME: "Fortsetzen",
+        ACTION_RETURN: "Zur Station",
+    },
+    "nl": {
+        ACTION_FINISHED: "Klaar",
+        ACTION_REMIND: "Later herinneren",
+        ACTION_SWITCH_OFF: "Stekker uit",
+        ACTION_PAUSE: "Pauze",
+        ACTION_RESUME: "Hervatten",
+        ACTION_RETURN: "Terug naar dock",
+    },
+    "es": {
+        ACTION_FINISHED: "Terminado",
+        ACTION_REMIND: "Recordar más tarde",
+        ACTION_SWITCH_OFF: "Apagar enchufe",
+        ACTION_PAUSE: "Pausa",
+        ACTION_RESUME: "Reanudar",
+        ACTION_RETURN: "Volver a la base",
+    },
+    "fr": {
+        ACTION_FINISHED: "Terminé",
+        ACTION_REMIND: "Me rappeler plus tard",
+        ACTION_SWITCH_OFF: "Éteindre la prise",
+        ACTION_PAUSE: "Pause",
+        ACTION_RESUME: "Reprendre",
+        ACTION_RETURN: "Retour à la base",
+    },
+    "pl": {
+        ACTION_FINISHED: "Gotowe",
+        ACTION_REMIND: "Przypomnij później",
+        ACTION_SWITCH_OFF: "Wyłącz gniazdko",
+        ACTION_PAUSE: "Pauza",
+        ACTION_RESUME: "Wznów",
+        ACTION_RETURN: "Wróć do stacji",
+    },
+    "zh": {
+        ACTION_FINISHED: "已完成",
+        ACTION_REMIND: "稍后提醒",
+        ACTION_SWITCH_OFF: "关闭插座",
+        ACTION_PAUSE: "暂停",
+        ACTION_RESUME: "继续",
+        ACTION_RETURN: "返回基座",
+    },
+    "hi": {
+        ACTION_FINISHED: "पूरा हुआ",
+        ACTION_REMIND: "बाद में याद दिलाएं",
+        ACTION_SWITCH_OFF: "प्लग बंद करें",
+        ACTION_PAUSE: "रोकें",
+        ACTION_RESUME: "फिर से शुरू करें",
+        ACTION_RETURN: "डॉक पर लौटें",
+    },
     # codespell:ignore-end
 }
 MOBILE_ACTION_EVENT: Final[str] = "mobile_app_notification_action"
@@ -671,6 +761,24 @@ STUCK_MESSAGES: Final[dict[str, str]] = {
     "hi": "{name} को मदद चाहिए",
     # codespell:ignore-end
 }
+# a robot vacuum left paused away from its dock, as by someone pausing it and forgetting, or by a button pressed in passing
+PAUSED_MESSAGES: Final[dict[str, str]] = {
+    "en": "{name} has been paused for {minutes} minutes, away from its dock",
+    "it": "{name} è in pausa da {minutes} minuti, fuori dalla base",
+}
+# a cycle stopped for good by a fault, by type of appliance, then for any other
+FAILED_MESSAGES: Final[dict[str, dict[str, str]]] = {
+    "en": {"3d_printer": "Print failed", "": "Stopped by a fault"},
+    "it": {"3d_printer": "Stampa fallita", "": "Interrotto per un guasto"},
+}
+# what a 3D printer counts its print in, with how far it's got and of how many
+LAYER_MESSAGES: Final[dict[str, str]] = {"en": "layer {layer}/{layers}", "it": "strato {layer}/{layers}"}
+# the Android status bar chip, short, as for the percentage
+LAYER_CHIP: Final[str] = "{layer}/{layers}"
+# seconds a fault is given to be reported, as it may come a moment before or after the cycle state that it stopped it
+PROBLEM_SETTLE: Final[float] = 5
+# seconds between Live Activity updates for the layer, since mobile platforms throttle frequent ones
+LAYER_REFRESH: Final[float] = 60
 # the title of a Live Activity with a timer, which iOS shows on the Lock Screen in place of the message
 LIVE_TITLE: Final[str] = "{title} · {phase}"
 # how long a cycle ran, in hours and minutes, by the language of Home Assistant as for the buttons, English for any
@@ -748,11 +856,15 @@ BETA_FOUND: Final[str] = " (new, offered to be added)"
 VACUUM_CLEANING: Final[str] = "cleaning"
 VACUUM_PAUSED: Final[str] = "paused"
 VACUUM_RETURNING: Final[str] = "returning"
+# what the Live Activity of a robot vacuum says it's doing, with buttons to match
+VACUUM_SHOWN: Final[tuple[str, ...]] = (VACUUM_CLEANING, VACUUM_PAUSED, VACUUM_RETURNING)
 # back where it started, or stopped by itself, the cleaning being over
 VACUUM_DONE: Final[tuple[str, ...]] = ("docked", "idle")
 VACUUM_ERROR: Final[str] = "error"
 # how long a robot vacuum stays on its dock, having said it was on its way back, before its cleaning is over
 VACUUM_SETTLE: Final[int] = 600
+# seconds a robot vacuum can stay paused away from its dock before it's told of, once
+VACUUM_PAUSE_REMIND: Final[int] = 30 * 60
 # how long one stays on its dock having gone straight there from cleaning, as one does part way through to wash its
 # mop or fill its tank, which can take over ten minutes, before its cleaning is over
 VACUUM_MIDWAY_SETTLE: Final[int] = 30 * 60
@@ -895,7 +1007,10 @@ CYCLE_KEY: Final[str] = "operation_state"
 PROGRESS_KEY: Final[str] = "program_progress"
 FINISH_TIME_KEY: Final[str] = "program_finish_time"
 # selects, unlike the others, of the program under way, and of the one chosen, which is all an oven reports
-PROGRAM_KEYS: Final[tuple[str, ...]] = ("active_program", "selected_program")
+SELECTED_PROGRAM_KEYS: Final[tuple[str, ...]] = ("active_program", "selected_program")
+# the name of the print under way, which is to a 3D printer what the program is to an appliance
+TASK_KEY: Final[str] = "subtask_name"
+PROGRAM_KEYS: Final[tuple[str, ...]] = (*SELECTED_PROGRAM_KEYS, TASK_KEY)
 # how long is left, as a duration, for an integration that reports no finish time
 REMAINING_TIME_KEY: Final[str] = "remaining_time"
 # how long the cycle takes in all, as a duration, from which its progress is worked out where it reports none
@@ -904,11 +1019,37 @@ TOTAL_TIME_KEY: Final[str] = "total_time"
 ELAPSED_TIME_KEY: Final[str] = "elapsed_time"
 # seconds between updates of progress worked out from the time, there being no change of the appliance's to go by
 PROGRESS_TICK: Final[float] = 60
-# what the appliance is doing within its cycle, such as drying then cooling, which Home Connect doesn't report
+# what the appliance is doing within its cycle, such as drying then cooling, or a 3D printer heating its bed then
+# printing, which Home Connect doesn't report
 STAGE_KEY: Final[str] = "stage"
+# a fault that has stopped the cycle, a problem binary sensor whose attributes say what it is, as `error`, and others
+# that only say what's wrong, with how serious each is, as HMS errors do
+PROBLEM_KEY: Final[str] = "print_error"
+FAULTS_KEY: Final[str] = "hms_errors"
+PROBLEM_TEXT_ATTRIBUTE: Final[str] = "error"
+# the faults, numbered from 1, as `1-Error` and `1-Severity`, and the severities worth telling of
+FAULT_TEXT_ATTRIBUTE: Final[str] = "{index}-Error"
+FAULT_SEVERITY_ATTRIBUTE: Final[str] = "{index}-Severity"
+FAULTS_SERIOUS: Final[tuple[str, ...]] = ("serious", "fatal")
+# the layer a 3D printer is on, and of how many
+LAYER_KEY: Final[str] = "current_layer"
+LAYERS_KEY: Final[str] = "total_layers"
+# buttons to pause and carry on, the Live Activity offering whichever there's a use for, but never one to stop, since
+# pressed by mistake that loses the cycle
+PAUSE_KEY: Final[str] = "pause"
+RESUME_KEY: Final[str] = "resume"
+# the filament a print takes, in grams and in metres, and how hot the bed is, for it to be taken off once it's cool
+WEIGHT_KEY: Final[str] = "print_weight"
+LENGTH_KEY: Final[str] = "print_length"
+BED_TEMPERATURE_KEY: Final[str] = "bed_temp"
+CAMERA_DOMAIN: Final[str] = "camera"
 # the same entities as other integrations name them, whichever integration they come from, since it's what an
 # entity does that matters, and which entities an appliance has together
 ROLE_KEYS: Final[dict[str, str]] = {
+    # Bambu Lab 3D printers
+    "print_status": CYCLE_KEY,
+    "print_progress": PROGRESS_KEY,
+    "end_time": FINISH_TIME_KEY,
     # Samsung washers, dryers and dishwashers, through SmartThings
     **{f"{kind}_machine_state": CYCLE_KEY for kind in ("washer", "dryer", "dishwasher")},
     **{f"{kind}_job_state": STAGE_KEY for kind in ("washer", "dryer", "dishwasher")},
@@ -941,12 +1082,24 @@ ENTITY_DOMAINS: Final[dict[str, tuple[str, ...]]] = {
     REMAINING_TIME_KEY: ("sensor",),
     TOTAL_TIME_KEY: ("sensor",),
     ELAPSED_TIME_KEY: ("sensor",),
-    **dict.fromkeys(PROGRAM_KEYS, ("select", "sensor")),
+    **dict.fromkeys(SELECTED_PROGRAM_KEYS, ("select", "sensor")),
+    TASK_KEY: ("sensor",),
     TARGET_TEMPERATURE_KEY: ("number",),
     CAVITY_TEMPERATURE_KEY: ("sensor",),
     **dict.fromkeys(PREHEAT_FINISHED_KEYS, ("sensor",)),
     FAST_PREHEAT_KEY: ("switch",),
+    PROBLEM_KEY: ("binary_sensor",),
+    FAULTS_KEY: ("binary_sensor",),
+    LAYER_KEY: ("sensor",),
+    LAYERS_KEY: ("sensor",),
+    PAUSE_KEY: ("button",),
+    RESUME_KEY: ("button",),
+    WEIGHT_KEY: ("sensor",),
+    LENGTH_KEY: ("sensor",),
+    BED_TEMPERATURE_KEY: ("sensor",),
 }
+# the type of appliance of a platform that has only the one
+PLATFORM_TYPES: Final[dict[str, str]] = {"bambu_lab": "3d_printer"}
 # degrees between Live Activity updates of an oven up to heat, whose temperature never stops wandering
 TEMPERATURE_STEP: Final[float] = 5
 # seconds before an oven saying it's up to heat is believed, since one switched off says so too, just before it's off
@@ -954,19 +1107,26 @@ PREHEAT_SETTLE: Final[float] = 3
 # an event sensor is `off` until whatever it tells of has happened
 STATES_EVENT_ON: Final[tuple[str, ...]] = ("present", "confirmed", "on")
 
-# the states of a cycle, with the words different integrations use for the same thing
-STATES_RUN: Final[tuple[str, ...]] = ("run", "active")
+# the states of a cycle, with the words different integrations use for the same thing, a 3D printer first heating
+# up and levelling its bed as it gets ready to print
+STATES_RUN: Final[tuple[str, ...]] = ("run", "active", "prepare", "running")
 # a cycle already under way, so not a new start when `run` follows
 STATES_ACTIVE: Final[tuple[str, ...]] = (*STATES_RUN, "pause", "actionrequired")
 # the cycle is over, an oven switched off goes straight from `run` to `inactive` without ever being `finished`
-STATES_FINISHED: Final[tuple[str, ...]] = ("finished", "inactive", "stop")
-# over too unless `run` soon follows, an oven being `ready` for a moment as it starts or has its settings changed
+STATES_FINISHED: Final[tuple[str, ...]] = ("finished", "inactive", "stop", "finish")
+# over too unless `run` soon follows, an oven being `ready` for a moment as it starts or has its settings changed,
+# and a 3D printer `idle` with no word of how its print ended
 STATES_SETTLING: Final[tuple[str, ...]] = ("ready", "idle")
 # stages that mean the cycle is over, though the cycle state may stay running a long while after, as a dryer's does
 # while it tumbles its load now and then so it won't crease
 STAGES_FINISHED: Final[tuple[str, ...]] = ("finished", "finish", "wrinkle_prevent", "wrinkle_care", "anti_crease")
 # stages that say nothing of what it's doing
 STAGES_NONE: Final[tuple[str, ...]] = ("none", "idle", "not_running")
+# paused part way through, with the time left standing still
+STATES_PAUSED: Final[tuple[str, ...]] = ("pause",)
+# seconds past its finish time, or past the latest update after that, that a Live Activity on Android takes itself
+# away, should the phone miss whatever closes it
+LIVE_TIMEOUT_MARGIN: Final[int] = 1800
 # seconds an appliance is left to settle before the cycle is over
 CYCLE_SETTLE: Final[float] = 10
 # seconds after the cycle starts before it's told of, since an integration may report its program and stage a moment
@@ -993,7 +1153,7 @@ CYCLE_KEPT_HOURS: Final[float] = 24
 LIVE_VIA_ACTIONS: Final[str] = "actions"
 LIVE_VIA_PUSH: Final[str] = "push"
 # the cycle is over without finishing, so the Live Activity goes without an end notification
-STATES_ABANDONED: Final[tuple[str, ...]] = ("error", "aborting")
+STATES_ABANDONED: Final[tuple[str, ...]] = ("error", "aborting", "failed")
 
 # percentage points between Live Activity updates unless chosen otherwise, since mobile platforms throttle frequent
 # ones, and each counts against the daily limit of pushes to a phone
@@ -1052,6 +1212,7 @@ TYPE_ICONS: Final[dict[str, str]] = {
     "coffee_maker": "mdi:coffee-maker",
     "cleaning_robot": "mdi:robot-vacuum",
     "air_conditioner": "mdi:air-conditioner",
+    "3d_printer": "mdi:printer-3d",
     # types known only from the name
     "microwave": "mdi:microwave",
     "kettle": "mdi:kettle",

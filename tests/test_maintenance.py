@@ -7,9 +7,10 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import voluptuous as vol
 from homeassistant.const import CONF_DEVICE_ID, EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -19,6 +20,7 @@ from custom_components.appliance_autonotify.maintenance import DATA_MAINTENANCE,
 from tests.ha_testing import MockConfigEntry, async_fire_time_changed, async_mock_service
 
 from .conftest import FakeAppliance, add_appliance, mock_supernotify, schema, setup_watcher, state_of
+from .test_restart import restart
 from .test_vacuum import add_vacuum, advance, setup_vacuum
 from .test_watcher import set_state
 
@@ -278,6 +280,19 @@ async def test_actions(hass: HomeAssistant) -> None:
         await hass.services.async_call(DOMAIN, "reset_maintenance", {"config_entry_id": "nothing"}, blocking=True)
 
 
+@pytest.mark.parametrize("days", ["inf", "nan", 5_000_000])
+async def test_snooze_for_days_no_date_can_hold_is_refused(hass: HomeAssistant, days: str | int) -> None:
+    """Put off for longer than a date can hold, or for no number at all, is a bad call, not a crash (T-003)"""
+    appliance = add_appliance(hass)
+    await setup_list(hass)
+    entry = await setup_watcher(hass, appliance, {"maintenance": True})
+
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN, "snooze_maintenance", {"config_entry_id": entry.entry_id, "days": days}, blocking=True
+        )
+
+
 def add_lifespan(hass: HomeAssistant, device_id: str, part: str, value: str, reset: bool = True) -> str:
     """A part's life left as a robot vacuum's integration reports it, with the button to reset it"""
     registry = er.async_get(hass)
@@ -374,6 +389,66 @@ async def test_part_dropping_out_isnt_told_again(hass: HomeAssistant, freezer: F
     assert [c.data["message"] for c in maintenance_calls(calls)] == ["Filter lifespan at 5%"]
 
 
+@pytest.mark.parametrize("reading", ["nan", "inf", "-inf"])
+async def test_part_reading_no_number_isnt_replaced(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, reading: str
+) -> None:
+    """A life left of `nan` or `inf`, as a sensor may say, is no reading, as when unavailable, not a new part (T-008)"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    part = add_lifespan(hass, device_id, "filter", "50")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    await setup_vacuum(hass, device_id, maintenance=True)
+    low = {"unit_of_measurement": "%", "friendly_name": "Bruno Filter lifespan"}
+    hass.states.async_set(part, "5", low)
+    await hass.async_block_till_done()
+    hass.states.async_set(part, reading, low)
+    await clean(hass, freezer, vacuum)
+    hass.states.async_set(part, "5", low)
+    await hass.async_block_till_done()
+    assert [c.data["message"] for c in maintenance_calls(calls)] == ["Filter lifespan at 5%"]
+
+
+async def test_part_reset_button_failing_still_done(hass: HomeAssistant, caplog: pytest.LogCaptureFixture) -> None:
+    """The integration's reset button failing, as with a robot off its cloud, leaves the part done here all the same,
+    off the list till it reads as replaced, with the failure logged rather than the action failing"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    add_lifespan(hass, device_id, "filter", "4")
+    pressed: list[ServiceCall] = []
+
+    async def fail(call: ServiceCall) -> None:
+        pressed.append(call)
+        raise HomeAssistantError("robot offline")
+
+    hass.services.async_register("button", "press", fail)
+    mock_supernotify(hass)
+    await setup_list(hass)
+    hass.states.async_set(vacuum, "docked")
+    entry = await setup_vacuum(hass, device_id, maintenance=True)
+    assert [i["summary"] for i in await items(hass)] == ["Bruno: Filter lifespan"]
+    await hass.services.async_call(DOMAIN, "reset_maintenance", {"config_entry_id": entry.entry_id}, blocking=True)
+    assert [c.data["entity_id"] for c in pressed] == ["button.bruno_reset_filter"]
+    assert await items(hass) == []
+    assert "Resetting button.bruno_reset_filter failed" in caplog.text
+
+
+@pytest.mark.parametrize("reading", ["unknown", "", "low"])
+async def test_part_reading_no_number_isnt_due(hass: HomeAssistant, reading: str) -> None:
+    """A life left that isn't a number puts nothing on the list, and isn't told of"""
+    device_id, vacuum = add_vacuum(hass, platform="ecovacs")
+    part = add_lifespan(hass, device_id, "filter", reading)
+    calls = mock_supernotify(hass)
+    await setup_list(hass)
+    hass.states.async_set(vacuum, "docked")
+    await setup_vacuum(hass, device_id, maintenance=True)
+    assert await items(hass) == []
+    assert maintenance_calls(calls) == []
+    # a number again, and low, it's due
+    hass.states.async_set(part, "5", {"unit_of_measurement": "%", "friendly_name": "Bruno Filter lifespan"})
+    await hass.async_block_till_done()
+    assert [i["summary"] for i in await items(hass)] == ["Bruno: Filter lifespan"]
+
+
 async def test_parts_reset_only_when_due(hass: HomeAssistant) -> None:
     device_id, vacuum = add_vacuum(hass, platform="ecovacs")
     add_lifespan(hass, device_id, "filter", "4")
@@ -445,6 +520,23 @@ async def test_track_keeps_the_reminders(hass: HomeAssistant, freezer: FrozenDat
     await press(hass, f"APPLIANCE_TRACK_MAINTENANCE_{entry.entry_id}")
     assert entry.options == {"reminder": 10, "maintenance": False}
     assert not hass.data[DATA_MAINTENANCE].tracked(entry.entry_id)
+
+
+async def test_track_pressed_not_offered_again_after_a_restart(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    entry = await setup_watcher(hass, appliance, {"reminder": 10})
+    await cycle(hass, appliance)
+    told = len(calls)
+    await press(hass, f"APPLIANCE_TRACK_MAINTENANCE_{entry.entry_id}")
+
+    await restart(hass, entry, freezer, off_for=60)
+    await advance(hass, freezer, 540)
+    # the reminder kept through the restart, with tracking already turned on
+    assert len(calls) == told + 1
+    assert all("TRACK" not in a["action"] for a in calls[-1].data["actions"])
 
 
 async def test_without_supernotify(hass: HomeAssistant) -> None:

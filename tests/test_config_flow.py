@@ -282,6 +282,60 @@ async def test_power_flow(hass: HomeAssistant) -> None:
     assert entry.runtime_data.switch_entity_id is None
 
 
+async def test_power_sensor_changed_in_the_settings_is_the_one_configured(hass: HomeAssistant) -> None:
+    await start_discovery(hass)
+    power = {"power_entity": "sensor.washer_power", "threshold": 5, "grace_period": 60, "min_duration": 60}
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"appliance": "power"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"name": "Washer", **power})
+    await hass.async_block_till_done()
+    entry = result["result"]
+
+    # the plug replaced, or its sensor renamed, so the appliance is watched through another sensor
+    moved = power | {"power_entity": "sensor.washer_plug_power"}
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"start": {}, "end": {}, "notify": {}}
+    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], moved)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.unique_id == "sensor.washer_plug_power"
+
+    # so the sensor it's now watched through can't be added a second time, and the one it was can be
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"appliance": "power"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"name": "Again", **moved})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"appliance": "power"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"name": "Dryer", **power})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_power_sensor_of_another_appliance_keeps_its_own(hass: HomeAssistant) -> None:
+    await start_discovery(hass)
+    entries = []
+    for name, sensor in (("Washer", "sensor.washer_power"), ("Dryer", "sensor.dryer_power")):
+        power = {"power_entity": sensor, "threshold": 5, "grace_period": 60, "min_duration": 60}
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"appliance": "power"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"name": name, **power})
+        entries.append(result["result"])
+    await hass.async_block_till_done()
+
+    # chosen for the washer though it's the dryer's, which still has it as its own
+    taken = {"power_entity": "sensor.dryer_power", "threshold": 5, "grace_period": 60, "min_duration": 60}
+    result = await hass.config_entries.options.async_init(entries[0].entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"start": {}, "end": {}, "notify": {}}
+    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], taken)
+    await hass.async_block_till_done()
+    assert [entry.unique_id for entry in entries] == ["sensor.washer_power", "sensor.dryer_power"]
+
+
 async def test_settings_text_as_it_comes_in_the_language_of_home_assistant(hass: HomeAssistant) -> None:
     hass.config.language = "de"
     hass.states.async_set("sensor.washer_power", "0", {"unit_of_measurement": "W"})
@@ -464,6 +518,7 @@ async def test_settings_without_supernotify(hass: HomeAssistant) -> None:
         "about": "Dishwasher through home_connect: Supported. "
         "Progress from “sensor.dishwasher_program_progress”. "
         "Time left from “sensor.dishwasher_program_finish_time”.",
+        "filament_placeholders": "{weight}, {length}, {filament_cost}",
     }
     # with no Live Activity, there's no title for the program to go in
     assert not {"live_timer", "live_show", "live_step"} & {str(k) for k in schema(result)}
@@ -652,6 +707,22 @@ async def test_phases_are_notified_for_an_oven_unless_turned_off(hass: HomeAssis
     entry = await setup_watcher(hass, add_appliance(hass))
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert "notify_phase" not in schema(result)
+
+
+async def test_phase_setting_kept_when_saved_while_it_isnt_running(hass: HomeAssistant) -> None:
+    mock_supernotify(hass)
+    assert await async_setup_component(hass, "notify", {})
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Oven", unique_id="gone", data={"device_id": "gone"}, options={"notify_phase": False}
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    # not known to have phases while it isn't running, so not on the form
+    assert "notify_phase" not in schema(result)
+    await hass.config_entries.options.async_configure(result["flow_id"], {"start": {}, "end": {}, "notify": {}})
+    assert entry.options == {"notify_phase": False}
 
 
 async def test_dashboard_is_chosen_from_those_there_are(hass: HomeAssistant) -> None:

@@ -160,6 +160,8 @@ PROFILES: Final[dict[str, PlatformProfile]] = {
         PlatformProfile("home_connect"),
         PlatformProfile("smartthings"),
         PlatformProfile("localthings"),
+        # Bambu Lab 3D printers, seen to work with an A1 through whole prints (#22)
+        PlatformProfile("bambu_lab"),
         # Home Connect Local, the same appliances as Home Connect, on the local network rather than through the
         # cloud, with its entities named for their platform, and its programs named for the BSH keys without the
         # underscores Home Connect puts between words

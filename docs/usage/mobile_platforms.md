@@ -103,7 +103,7 @@ Where the Companion docs and the app source disagree, the source is followed and
 | `importance` | Channel importance, fixed once the channel exists | Not read | Yes, `high` | Never `min`, which stops promotion |
 | `sticky` | Without it, a tap dismisses the notification | Not read | Yes | *Tested*, see Tapping |
 | `persistent` | Ongoing, needs `tag` | Not read | No | Already ongoing on Android 16+. Would stop Android 7 to 15 users swiping it away |
-| `timeout` | Removes the notification after so many seconds | Not read | No | |
+| `timeout` | Removes the notification after so many seconds | Not read | Yes, when a finish time is sent: the time left and 30 minutes more | So a phone that misses the end isn't left counting below zero. Each update puts it off |
 | `group` | Groups notifications. A group summary can't be promoted | Thread | No | |
 | `visibility` | Lock Screen privacy, `public`, `private` or `secret` | Not read | No | |
 | `priority`, `ttl` | FCM priority and time to live | Not read | No | Through Supernotify they need other names, see Delivery |
@@ -189,7 +189,8 @@ sends the latest finish time.
 ### Title
 
 Android sets the title on every notification. iOS used to keep the one the activity started with, and the docs
-still say so, but the current app shows the latest. The integration always sends the start title.
+still say so, but the current app shows the latest. The integration sends the start title, followed in quiet updates
+that have a timer by what the *Live Activity shows*, as much as fits.
 
 ### Icons
 
@@ -275,6 +276,7 @@ data:
     progress_max: 100
     chronometer: true                # when a finish time is reported
     when: 1791566212
+    timeout: 6600                    # Android, with `when`: seconds to the finish, and 1800 more
     # critical_text: "0%"            # only with progress and no finish time
   actions:                           # with a dashboard chosen
     - level: notification            # sent as url to iOS and clickAction to Android

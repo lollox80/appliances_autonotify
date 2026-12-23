@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import CONF_TYPE, EVENT_HOMEASSISTANT_STOP, Platform
@@ -10,6 +11,7 @@ from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .compat import vol
 from .const import (
@@ -75,10 +77,21 @@ RESET_SCHEMA = vol.Schema({
     vol.Optional(ATTR_ITEM): cv.string,
     vol.Optional(ATTR_CYCLES, default=0): vol.All(vol.Coerce(int), vol.Range(min=0)),
 })
+
+
+def _dated(days: float) -> float:
+    """Days that a date from now can be put off by, which an endless or vast number can't"""
+    try:
+        dt_util.utcnow() + timedelta(days=days)
+    except OverflowError as err:
+        raise vol.Invalid(f"{days} days is further off than a date can be") from err
+    return days
+
+
 SNOOZE_SCHEMA = vol.Schema({
     vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string,
     vol.Optional(ATTR_ITEM): cv.string,
-    vol.Optional(ATTR_DAYS, default=MAINTENANCE_SNOOZE_DAYS): vol.All(vol.Coerce(float), vol.Range(min=0)),
+    vol.Optional(ATTR_DAYS, default=MAINTENANCE_SNOOZE_DAYS): vol.All(vol.Coerce(float), vol.Range(min=0), _dated),
 })
 
 type AppliancesConfigEntry = ConfigEntry[ApplianceWatcher]

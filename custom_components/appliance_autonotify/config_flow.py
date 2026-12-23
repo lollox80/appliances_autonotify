@@ -29,6 +29,7 @@ from .const import (
     BETA_FOUND,
     BETA_NOTICE,
     CONF_AUTO_DISCOVER,
+    CONF_COOLED_TEMPERATURE,
     CONF_CUSTOM_TARGET,
     CONF_DASHBOARD,
     CONF_DASHBOARD_CHOSEN,
@@ -36,8 +37,10 @@ from .const import (
     CONF_DELIVERIES,
     CONF_END_MESSAGE,
     CONF_END_TITLE,
+    CONF_FILAMENT_PRICE,
     CONF_GRACE_PERIOD,
     CONF_LIVE_ACTIONS,
+    CONF_LIVE_COUNT,
     CONF_LIVE_SHOW,
     CONF_LIVE_STEP,
     CONF_LIVE_TIMER,
@@ -47,6 +50,7 @@ from .const import (
     CONF_NOTIFY_END,
     CONF_NOTIFY_FAULT,
     CONF_NOTIFY_PHASE,
+    CONF_NOTIFY_PROBLEM,
     CONF_NOTIFY_PROGRESS,
     CONF_NOTIFY_START,
     CONF_OFFLINE_AFTER,
@@ -55,6 +59,7 @@ from .const import (
     CONF_REMINDER,
     CONF_REMINDER_REPEATS,
     CONF_RETURNS_PARTWAY,
+    CONF_SNAPSHOT,
     CONF_START_MESSAGE,
     CONF_START_TITLE,
     CONF_SWITCH_ENTITY,
@@ -72,7 +77,11 @@ from .const import (
     DOMAIN,
     DURATION_PLACEHOLDER,
     ENERGY_PLACEHOLDER,
+    FILAMENT_COST_PLACEHOLDER,
     FINISH_TIME_KEY,
+    LENGTH_PLACEHOLDER,
+    LIVE_COUNT_PERCENT,
+    LIVE_COUNTS,
     LIVE_DEFAULTS,
     LIVE_SHOWS,
     LIVE_STEPS,
@@ -90,6 +99,7 @@ from .const import (
     TYPE_POWER,
     TYPE_VACUUM,
     VACUUM_SETTLE,
+    WEIGHT_PLACEHOLDER,
 )
 from .dashboards import as_choice, dashboard_choices, dashboards, from_choice, tap_target
 from .discovery import appliance_beta, appliance_profile, find_appliances, integration_name, plug_switch
@@ -126,7 +136,21 @@ DEFAULT_CHOICES: dict[str, Any] = {
     CONF_NOTIFY_FAULT: True,
     CONF_NOTIFY_PROGRESS: False,
     **LIVE_DEFAULTS,
+    CONF_LIVE_COUNT: LIVE_COUNT_PERCENT,
+    CONF_NOTIFY_PROBLEM: True,
+    CONF_SNAPSHOT: True,
 }
+
+# settings on the form only for an appliance that has what they're for, known only while it's running, so kept as
+# they were when the form is shown without them
+SHOWN_IF_RUNNING: tuple[str, ...] = (
+    CONF_NOTIFY_PHASE,
+    CONF_NOTIFY_PROBLEM,
+    CONF_SNAPSHOT,
+    CONF_LIVE_COUNT,
+    CONF_FILAMENT_PRICE,
+    CONF_COOLED_TEMPERATURE,
+)
 
 
 def default_texts(hass: HomeAssistant) -> dict[str, str]:
@@ -167,10 +191,15 @@ async def settings_schema(
     hass: HomeAssistant,
     progress: bool = True,
     phase: bool | None = None,
+    maintenance: dict[str, int] | None = None,
+    problem: bool = False,
+    camera: bool = False,
+    layers: bool = False,
+    filament: bool = False,
+    bed: bool = False,
     settle: bool = False,
     live: bool = True,
     vacuum: bool = False,
-    maintenance: dict[str, int] | None = None,
     fault: bool = False,
     partway: bool = True,
     steps: bool | None = None,
@@ -184,6 +213,12 @@ async def settings_schema(
         vol.Required(CONF_NOTIFY_START, default=False): BooleanSelector(),
         vol.Required(CONF_NOTIFY_END, default=True): BooleanSelector(),
     }
+    if problem:
+        # only for an appliance that reports the fault stopping it
+        fields[vol.Required(CONF_NOTIFY_PROBLEM, default=True)] = BooleanSelector()
+    if camera and supernotify_available(hass):
+        # Supernotify takes the picture as it sends
+        fields[vol.Required(CONF_SNAPSHOT, default=True)] = BooleanSelector()
     if maintenance is not None:
         fields[vol.Required(CONF_MAINTENANCE, default=False)] = BooleanSelector()
     if phase is not None:
@@ -194,6 +229,12 @@ async def settings_schema(
         fields[vol.Required(CONF_NOTIFY_FAULT, default=True)] = BooleanSelector()
     if progress:
         fields[vol.Required(CONF_NOTIFY_PROGRESS, default=False)] = BooleanSelector()
+        if layers:
+            fields[vol.Required(CONF_LIVE_COUNT, default=LIVE_COUNT_PERCENT)] = SelectSelector(
+                SelectSelectorConfig(
+                    options=list(LIVE_COUNTS), mode=SelectSelectorMode.DROPDOWN, translation_key=CONF_LIVE_COUNT
+                )
+            )
     # none unless chosen, since an appliance switched off at the wall is unavailable too
     fields[vol.Required(CONF_OFFLINE_AFTER, default=0)] = NumberSelector(
         NumberSelectorConfig(
@@ -224,6 +265,27 @@ async def settings_schema(
         vol.Optional(CONF_END_TITLE): TextSelector(),
         vol.Optional(CONF_END_MESSAGE): TextSelector(TextSelectorConfig(multiline=True)),
     }
+    if filament:
+        # for what the filament a print took cost
+        end[vol.Optional(CONF_FILAMENT_PRICE)] = NumberSelector(
+            NumberSelectorConfig(
+                min=0,
+                max=1000,
+                step=0.01,
+                mode=NumberSelectorMode.BOX,
+                unit_of_measurement=f"{hass.config.currency}/kg",
+            )
+        )
+    if bed:
+        end[vol.Optional(CONF_COOLED_TEMPERATURE)] = NumberSelector(
+            NumberSelectorConfig(
+                min=0,
+                max=250,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+                unit_of_measurement=hass.config.units.temperature_unit,
+            )
+        )
     if supernotify_available(hass):
         # a choice of what's there, and not a box to type in, so a notification can't be made to open anything else,
         # each dashboard with its tabs below it
@@ -486,9 +548,18 @@ class AppliancesConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
+def field_names(schema: vol.Schema) -> set[str]:
+    """The settings on a form, whether in a section or not"""
+    names: set[str] = set()
+    for name, field in schema.schema.items():
+        names.update(str(key) for key in field.schema.schema) if isinstance(field, section) else names.add(str(name))
+    return names
+
+
 class AppliancesOptionsFlow(OptionsFlowWithReload):
     def __init__(self) -> None:
         self._settings: dict[str, Any] = {}
+        self._shown: set[str] = set()
 
     def _name(self) -> str:
         # the name notifications are sent with, which follows the device rather than the entry's title
@@ -610,6 +681,11 @@ class AppliancesOptionsFlow(OptionsFlowWithReload):
                 if (value or value is False or (key == CONF_LIVE_SHOW and value == []) or (key in usual and value == 0))
                 and value != unset.get(key)
             }
+            settings = {
+                key: self.config_entry.options[key]
+                for key in SHOWN_IF_RUNNING
+                if key not in self._shown and key in self.config_entry.options
+            } | settings
             if self._maintenance() is None:
                 # not on the form, so kept as it was
                 settings = {
@@ -620,16 +696,23 @@ class AppliancesOptionsFlow(OptionsFlowWithReload):
                 self._settings = settings
                 return await self.async_step_power()
             return self.async_create_entry(data=settings)
+        # what this appliance has to offer, as found when it was last set up
+        watcher = getattr(self.config_entry, "runtime_data", None)
         # a power monitored appliance has no progress to report, nor program for a Live Activity, and a robot vacuum's
         # progress, where it has one, is only for the bar
         schema = await settings_schema(
             self.hass,
             progress=kind not in (TYPE_POWER, TYPE_VACUUM),
             phase=self._phase_default(),
+            maintenance=self._maintenance(),
+            problem=getattr(watcher, "has_problem", False),
+            camera=getattr(watcher, "camera_entity_id", None) is not None,
+            layers=getattr(watcher, "has_layers", False),
+            filament=getattr(watcher, "has_filament", False),
+            bed=getattr(watcher, "has_bed", False),
             settle=vacuum,
             live=kind != TYPE_POWER,
             vacuum=vacuum,
-            maintenance=self._maintenance(),
             fault=bool(getattr(getattr(self.config_entry, "runtime_data", None), "fault_ids", None)),
             partway=self._partway_default(),
             # a robot vacuum has a bar where it reports its progress, without progress being notified
@@ -638,6 +721,7 @@ class AppliancesOptionsFlow(OptionsFlowWithReload):
             quirks=self._quirk_defaults() if vacuum else None,
             about=getattr(self.config_entry, "runtime_data", None) is not None,
         )
+        self._shown = field_names(schema)
         shown = dict(self.config_entry.options)
         # where a tap goes now, so one removed since it was chosen isn't shown, and one picked up since is
         shown.pop(CONF_DASHBOARD, None)
@@ -658,11 +742,20 @@ class AppliancesOptionsFlow(OptionsFlowWithReload):
                 "totals_placeholders": f"{DURATION_PLACEHOLDER}, {ENERGY_PLACEHOLDER}, {COST_PLACEHOLDER}",
                 # what's known of it and taken of it, once it's running
                 "about": watcher.about() if (watcher := getattr(self.config_entry, "runtime_data", None)) else "",
+                "filament_placeholders": f"{WEIGHT_PLACEHOLDER}, {LENGTH_PLACEHOLDER}, {FILAMENT_COST_PLACEHOLDER}",
             },
         )
 
     async def async_step_power(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
+            power = user_input[CONF_POWER_ENTITY]
+            # the sensor it's now watched through is the one it's configured by, so it's neither offered nor added
+            # again, unless that's another appliance's own
+            if power != self.config_entry.unique_id and not any(
+                entry.unique_id == power
+                for entry in self.hass.config_entries.async_entries(DOMAIN, include_ignore=True)
+            ):
+                self.hass.config_entries.async_update_entry(self.config_entry, unique_id=power)
             return self.async_create_entry(data=self._settings | user_input)
         return self.async_show_form(
             step_id=STEP_POWER,

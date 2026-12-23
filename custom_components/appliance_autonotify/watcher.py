@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 from datetime import UTC, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.components.vacuum import VacuumEntityFeature
 from homeassistant.const import (
     ATTR_ENTITY_ID,
+    ATTR_SUPPORTED_FEATURES,
     ATTR_UNIT_OF_MEASUREMENT,
     CONF_DEVICE_ID,
     CONF_TYPE,
@@ -32,7 +35,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_translate_state
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import DurationConverter, PowerConverter
+from homeassistant.util.unit_conversion import DurationConverter, PowerConverter, TemperatureConverter
 
 from .compat import device_by_identifier
 from .const import (
@@ -40,13 +43,18 @@ from .const import (
     ACTION_FINISHED,
     ACTION_MAINTAINED,
     ACTION_MAINTENANCE_LATER,
+    ACTION_PAUSE,
     ACTION_REMIND,
+    ACTION_RESUME,
+    ACTION_RETURN,
     ACTION_SWITCH_OFF,
     ACTION_TITLES,
     ACTION_TRACK_MAINTENANCE,
     ANDROID_BUTTONS,
     ANDROID_CHANNEL,
     AREA_PLACEHOLDER,
+    BED_TEMPERATURE_KEY,
+    CAMERA_DOMAIN,
     CAPABILITY_FAULTS,
     CAPABILITY_FINISH,
     CAPABILITY_PARTWAY_SIGNS,
@@ -54,12 +62,15 @@ from .const import (
     CAPABILITY_PROGRESS,
     CAPABILITY_RUNNING,
     CAVITY_TEMPERATURE_KEY,
+    CONF_COOLED_TEMPERATURE,
     CONF_CUSTOM_TARGET,
     CONF_DELIVERIES,
     CONF_END_MESSAGE,
     CONF_END_TITLE,
+    CONF_FILAMENT_PRICE,
     CONF_GRACE_PERIOD,
     CONF_LIVE_ACTIONS,
+    CONF_LIVE_COUNT,
     CONF_LIVE_SHOW,
     CONF_LIVE_STEP,
     CONF_LIVE_TIMER,
@@ -68,6 +79,7 @@ from .const import (
     CONF_NOTIFY_END,
     CONF_NOTIFY_FAULT,
     CONF_NOTIFY_PHASE,
+    CONF_NOTIFY_PROBLEM,
     CONF_NOTIFY_PROGRESS,
     CONF_NOTIFY_START,
     CONF_OFFLINE_AFTER,
@@ -76,6 +88,7 @@ from .const import (
     CONF_REMINDER,
     CONF_REMINDER_REPEATS,
     CONF_RETURNS_PARTWAY,
+    CONF_SNAPSHOT,
     CONF_START_MESSAGE,
     CONF_START_TITLE,
     CONF_SWITCH_ENTITY,
@@ -83,6 +96,8 @@ from .const import (
     CONF_TARGET,
     CONF_TARGETS,
     CONF_THRESHOLD,
+    COOLED_MESSAGES,
+    COOLING_WAIT,
     COST_PLACEHOLDER,
     CYCLE_KEPT_HOURS,
     CYCLE_KEY,
@@ -102,14 +117,29 @@ from .const import (
     ELAPSED_TIME_KEY,
     ENERGY_PLACEHOLDER,
     ENTITY_DOMAINS,
+    FAILED_MESSAGES,
     FAST_PREHEAT_KEY,
     FAULT_SETTLE,
+    FAULT_SEVERITY_ATTRIBUTE,
+    FAULT_TEXT_ATTRIBUTE,
+    FAULTS_KEY,
     FAULTS_NONE,
+    FAULTS_SERIOUS,
+    FILAMENT_COST_PLACEHOLDER,
     FINISH_MOVED,
     FINISH_MOVED_SHARE,
     FINISH_SPACING_MAX,
     FINISH_SPACING_SHARE,
     FINISH_TIME_KEY,
+    LAYER_CHIP,
+    LAYER_KEY,
+    LAYER_MESSAGES,
+    LAYER_REFRESH,
+    LAYERS_KEY,
+    LENGTH_KEY,
+    LENGTH_PLACEHOLDER,
+    LIVE_COUNT_LAYERS,
+    LIVE_COUNT_PERCENT,
     LIVE_DEFAULTS,
     LIVE_HOLD,
     LIVE_HOLD_MAX,
@@ -118,6 +148,7 @@ from .const import (
     LIVE_SHOW_PHASE,
     LIVE_SHOW_PROGRAM,
     LIVE_SHOW_STATE,
+    LIVE_TIMEOUT_MARGIN,
     LIVE_TITLE,
     LIVE_TITLE_ROOM,
     LIVE_VIA_ACTIONS,
@@ -129,9 +160,15 @@ from .const import (
     NAME_PLACEHOLDER,
     NOTIFICATION_TEXTS,
     OVEN_MESSAGE,
+    PAUSE_KEY,
+    PAUSED_MESSAGES,
     PHASES_NOTIFIED,
+    PLATFORM_TYPES,
     PREHEAT_FINISHED_KEYS,
     PREHEAT_SETTLE,
+    PROBLEM_KEY,
+    PROBLEM_SETTLE,
+    PROBLEM_TEXT_ATTRIBUTE,
     PROGRAM_KEYS,
     PROGRAM_PLACEHOLDER,
     PROGRESS_CHIP,
@@ -147,6 +184,7 @@ from .const import (
     QUIRK_ERROR_REPLAYED,
     QUIRK_PROGRESS_HELD,
     REMAINING_TIME_KEY,
+    RESUME_KEY,
     STAGE_KEY,
     STAGES_FINISHED,
     STAGES_NONE,
@@ -156,6 +194,7 @@ from .const import (
     STATES_ACTIVE,
     STATES_EVENT_ON,
     STATES_FINISHED,
+    STATES_PAUSED,
     STATES_RUN,
     STATES_SETTLING,
     STUCK_MESSAGES,
@@ -198,6 +237,7 @@ from .const import (
     VACUUM_MIDWAY_SETTLE,
     VACUUM_PARTWAY_SIGNS,
     VACUUM_PARTWAY_STATUSES,
+    VACUUM_PAUSE_REMIND,
     VACUUM_PAUSED,
     VACUUM_PROBLEM_FAULT_KEY,
     VACUUM_PROGRAM_KEYS,
@@ -205,8 +245,11 @@ from .const import (
     VACUUM_QUIRKS,
     VACUUM_RETURNING,
     VACUUM_SETTLE,
+    VACUUM_SHOWN,
     VACUUM_STATUS_KEYS,
     VACUUM_STATUSES_NONE,
+    WEIGHT_KEY,
+    WEIGHT_PLACEHOLDER,
 )
 from .dashboards import tap_url
 from .device import appliance_entities, source_device
@@ -223,11 +266,17 @@ from .totals import (
     energy_entity_id,
     energy_price,
     energy_reading,
+    format_amount,
     format_area,
     format_cost,
     format_duration,
     format_energy,
     format_time,
+    speak_area,
+    speak_cost,
+    speak_duration,
+    speak_energy,
+    spoken,
 )
 from .trace import CycleTrace, async_ask_feedback
 from .words import name_type
@@ -253,14 +302,6 @@ def _time(value: object) -> datetime | None:
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
-
-
-def _float(state: State | None) -> float | None:
-    """A state as a number, or None where it isn't one, as when unavailable"""
-    try:
-        return float(state.state) if state is not None else None
-    except ValueError:
-        return None
 
 
 def _totals_kept(totals: CycleTotals) -> dict[str, Any]:
@@ -302,6 +343,15 @@ def _filled(line: str, values: Mapping[str, str]) -> str:
         # nothing left out, so the line as it was written
         return SUMMARY_SEPARATOR.strip().join(kept)
     return SUMMARY_SEPARATOR.join(" ".join(part.split()) for part in kept if part.strip())
+
+
+def _float(state: State | None) -> float | None:
+    """A state as a number, or None where it isn't a finite one, as when unavailable"""
+    try:
+        number = float(state.state) if state is not None else None
+    except ValueError:
+        return None
+    return number if number is None or math.isfinite(number) else None
 
 
 def _seconds_to(due: datetime) -> float:
@@ -359,6 +409,8 @@ class ApplianceWatcher:
         self.to_unload: bool = False
         # the progress last sent, rounded down to the step it was sent for
         self.last_progress_mark: int = 0
+        # whether the Live Activity was last shown paused
+        self.shown_paused: bool = False
         # the finish last sent to the Live Activity, which the appliance may put back as it goes, as a dryer does
         self.last_finish: datetime | None = None
         # and when, to space out updates sent only because the finish has moved
@@ -373,7 +425,7 @@ class ApplianceWatcher:
         self._cancel_live: CALLBACK_TYPE | None = None
         # what the Live Activity was last sent quietly, so the same isn't sent again, Supernotify's own duplicate
         # check being off for these
-        self._live_sent: tuple[str, str, dict[str, Any]] | None = None
+        self._live_sent: tuple[str, str, dict[str, Any], list[dict[str, str]]] | None = None
         entry.async_on_unload(self._stop_live)
         self.reminder: float = entry.options.get(CONF_REMINDER, 0)
         self.reminder_repeats: int = int(entry.options.get(CONF_REMINDER_REPEATS, DEFAULT_REMINDER_REPEATS))
@@ -383,11 +435,7 @@ class ApplianceWatcher:
         self._cancel_reminder: CALLBACK_TYPE | None = None
         # the end of the cycle, waiting to see that the appliance doesn't carry on
         self._cancel_end: CALLBACK_TYPE | None = None
-        # when the cycle under way started, not known of one already under way when first watched
-        self.started_at: datetime | None = None
-        # when the cycle under way began, which for an appliance on a smart plug is when it first drew power rather
-        # than once it had for long enough to count, and when it stopped, if it has, while waiting to see it doesn't
-        # carry on
+        # when the cycle under way began, and when it stopped, if it has, while waiting to see it doesn't carry on
         self.cycle_started: datetime | None = None
         self.cycle_stopped: datetime | None = None
         # the energy meter of the appliance, where it has one, and its reading as the cycle began
@@ -395,8 +443,21 @@ class ApplianceWatcher:
         self._energy_start: float | None = None
         # it stopped while Home Assistant was off, at a time there's no knowing
         self._stop_unseen: bool = False
-        # what the last cycle came to, for its end and its reminders
+        # what the last cycle came to, by placeholder, for its end and its reminders
         self.totals: CycleTotals = CycleTotals()
+        # whether maintenance is tracked, None until it's been asked for or turned down
+        self.maintenance: bool | None = entry.options.get(CONF_MAINTENANCE)
+        # the items there are to track, whether or not they are, so tracking is only offered where there's something
+        self.maintenance_items: list[MaintenanceItem] = []
+        # tracking offered on the end notification of the cycle just over
+        self._offering: bool = False
+        # the appliance's own camera, for a picture with its end and its faults
+        self.camera_entity_id: str | None = None
+        self.snapshot: bool = entry.options.get(CONF_SNAPSHOT, True)
+        # what the appliance was last said to be doing, kept while it reports nothing in particular part way through
+        self._last_stage: str | None = None
+        # when the cycle under way started, not known of one already under way when first watched
+        self.started_at: datetime | None = None
         # when the end waited for is due, and the next reminder of it, kept so neither is lost to a restart
         self._end_due: datetime | None = None
         self._reminder_due: datetime | None = None
@@ -424,12 +485,6 @@ class ApplianceWatcher:
         self._faults_told: dict[str, str] = {}
         self._kept: dict[str, Any] = {}
         self._written: dict[str, Any] | None = None
-        # whether maintenance is tracked, None until it's been asked for or turned down
-        self.maintenance: bool | None = entry.options.get(CONF_MAINTENANCE)
-        # the items there are to track, whether or not they are, so tracking is only offered where there's something
-        self.maintenance_items: list[MaintenanceItem] = []
-        # tracking offered on the end notification of the cycle just over
-        self._offering: bool = False
         # the integration the appliance comes through, and what it does, kept while that's yet to be tried
         self.profile: PlatformProfile = GENERIC
         # its integration's domain, whether or not it's known here
@@ -472,9 +527,19 @@ class ApplianceWatcher:
         if saved_at is not None and (dt_util.utcnow() - saved_at).total_seconds() < CYCLE_KEPT_HOURS * 3600:
             self._restored = kept
             self._kept = {key: value for key, value in kept.items() if key != "saved_at"}
-        elif kept.get("running"):
-            # a cycle too old to carry on from, whose Live Activity nothing else would close
-            self._lost = True
+        else:
+            if kept.get("running"):
+                # a cycle too old to carry on from, whose Live Activity nothing else would close
+                self._lost = True
+            if isinstance(offline := kept.get("offline"), dict):
+                # being offline however long ago it was kept, to tell it's back rather than tell it's offline again
+                self._restored = {"offline": offline}
+                self._kept = {"offline": offline}
+        if self.offline_after:
+            # taken up before anything is kept again as the cycle is carried on with, so it's kept with it
+            restored: dict[str, Any] = self._restored.get("offline") or {}
+            self.offline_since = _time(restored.get("since"))
+            self.offline_told = bool(restored.get("told"))
         # written straight away, rather than a moment later, as the appliance is unloaded or Home Assistant stops
         self.entry.async_on_unload(self._flush)
         self.entry.async_on_unload(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._stopping))
@@ -486,20 +551,22 @@ class ApplianceWatcher:
         self.last_program = kept.get("program") or ""
         self.program_kept = bool(kept.get("program_kept"))
         self.started_at = _time(kept.get("started_at"))
-        # what the totals of the cycle are reckoned from
+        # what the totals of the cycle are reckoned from, and what it was last said to be doing
         totals = kept.get("totals")
         if not isinstance(totals, dict):
             # kept by a version that didn't keep them, so timed from when it was said to start, with nothing metered
             totals = {"started": kept.get("started_at")}
         self.cycle_started = _time(totals.get("started"))
         self.cycle_stopped = _time(totals.get("stopped"))
-        energy_entity = totals.get("energy_entity")
-        self._energy_entity_id = energy_entity if isinstance(energy_entity, str) else None
+        self._energy_entity_id = totals.get("energy_entity") if isinstance(totals.get("energy_entity"), str) else None
         energy_start = totals.get("energy_start")
         self._energy_start = float(energy_start) if isinstance(energy_start, (int, float)) else None
+        self._last_stage = totals.get("stage") if isinstance(totals.get("stage"), str) else None
         self._stop_unseen = bool(totals.get("stop_unseen"))
         # and what the cycle just over came to, for its reminders
         self.totals = _kept_totals(totals.get("last"))
+        # maintenance tracking offered on its end, so offered on its reminders as well
+        self._offering = bool(kept.get("offering"))
         self._reminders_sent = int(kept.get("reminders_sent") or 0)
         self._offering = bool(kept.get("offering")) and self.maintenance is None
         if (due := _time(kept.get("reminder_due"))) is not None:
@@ -560,6 +627,7 @@ class ApplianceWatcher:
                     "stopped": _iso(self.cycle_stopped),
                     "energy_entity": self._energy_entity_id,
                     "energy_start": self._energy_start,
+                    "stage": self._last_stage,
                     "stop_unseen": self._stop_unseen,
                     "last": _totals_kept(self.totals),
                 },
@@ -603,13 +671,9 @@ class ApplianceWatcher:
     @callback
     def async_watch_health(self) -> None:
         """Tell when the appliance has been unavailable for longer than chosen, and when it's back, if chosen"""
-        kept: dict[str, Any] = self._restored.get("offline") or {}
         if not self.offline_after or not (entity_ids := self._health_entity_ids()):
+            self.offline_since, self.offline_told = None, False
             return
-        self.offline_since = _time(kept.get("since"))
-        self.offline_told = bool(kept.get("told"))
-        # kept on, what was kept having been written over as the appliance started
-        self._save()
         self.entry.async_on_unload(async_track_state_change_event(self.hass, entity_ids, self._availability_changed))
         self.entry.async_on_unload(self._stop_offline_wait)
         self.entry.async_create_background_task(
@@ -867,7 +931,8 @@ class ApplianceWatcher:
         """Whether the appliance has put its finish back or forward since the Live Activity was told it, which would
         otherwise count down to a time gone by, a finish only now known coming soon enough with what's next to tell"""
         finish_time = self._finish_time()
-        if finish_time is None or self.last_finish is None:
+        # paused, the time left stands still and the finish with it moves on, with no countdown shown to bring up to date
+        if finish_time is None or self.last_finish is None or self._paused():
             return False
         left = max((finish_time - dt_util.utcnow()).total_seconds(), 0)
         moved = abs((finish_time - self.last_finish).total_seconds())
@@ -916,6 +981,7 @@ class ApplianceWatcher:
 
     async def _started(self, context: Context) -> None:
         self.program_kept = False
+        self._last_stage = None
         self._cycle_began()
         # nothing yet to tell of this one
         self.totals = CycleTotals()
@@ -936,6 +1002,7 @@ class ApplianceWatcher:
                 context,
                 resend=True,
                 at_once=True,
+                spoken_message=self._text(CONF_START_MESSAGE, self._texts[TEXT_START], speak=True),
             )
             # whatever comes next waits, the first progress being only moments behind the start, which Supernotify's
             # live actions do for themselves
@@ -943,7 +1010,13 @@ class ApplianceWatcher:
                 self._live_opening = dt_util.utcnow() + timedelta(seconds=LIVE_SETTLE)
 
     async def _tell(
-        self, message: str, ordinary: bool, context: Context, resend: bool = False, at_once: bool = False
+        self,
+        message: str,
+        ordinary: bool,
+        context: Context,
+        resend: bool = False,
+        at_once: bool = False,
+        spoken_message: str | None = None,
     ) -> None:
         """Notify of a cycle under way, either everywhere or with no more than its Live Activity brought up to date,
         which waits to send only the latest unless it's the start"""
@@ -966,11 +1039,19 @@ class ApplianceWatcher:
                     context,
                     resend=resend,
                     extra_data=self._live_data(),
-                    actions=await self._tap_actions(),
+                    actions=self._live_buttons() + await self._tap_actions(),
+                    spoken_message=spoken_message,
                 )
                 return
             # with the live actions, the Live Activity is no part of the notification, and is brought up to date below
-            await self._supernotify(message, title, context, resend=resend, actions=await self._tap_actions())
+            await self._supernotify(
+                message,
+                title,
+                context,
+                resend=resend,
+                actions=await self._tap_actions(),
+                spoken_message=spoken_message,
+            )
         self._live_pending = (message, context)
         now = dt_util.utcnow()
         if at_once:
@@ -1008,9 +1089,12 @@ class ApplianceWatcher:
         title, message = self._live_title(
             self._text(CONF_START_TITLE, DEFAULT_TITLE), message, timer="when" in data, fallback=fallback
         )
-        if (title, message, data) == self._live_sent:
+        buttons = [] if self._live_actions else self._live_buttons()
+        # the timeout only moves on with the clock, so is nothing new to say
+        sent = (title, message, {k: v for k, v in data.items() if k != "timeout"}, buttons)
+        if sent == self._live_sent:
             return
-        self._live_sent = (title, message, data)
+        self._live_sent = sent
         if self._live_actions:
             await self._tell_live_action(title, message, data, context)
             return
@@ -1021,8 +1105,8 @@ class ApplianceWatcher:
             context,
             mobile_only=True,
             extra_data=data | {"silent": True, "alert_once": True},
-            # iOS forgets where a tap goes unless told again on every update
-            actions=await self._tap_actions(),
+            # iOS forgets where a tap goes unless told again on every update, and Android its buttons
+            actions=buttons + await self._tap_actions(),
         )
 
     @callback
@@ -1176,6 +1260,7 @@ class ApplianceWatcher:
                 self.maintenance = True
                 # nor offered again by its reminders
                 self._offering = False
+                self._save()
                 # tracked from now without a reload, which would drop the reminders of the end just told
                 self._track_maintenance()
                 self.hass.config_entries.async_update_entry(
@@ -1207,26 +1292,72 @@ class ApplianceWatcher:
             return True
         return False
 
-    async def _tell_end(self, context: Context, resend: bool = False) -> None:
+    async def _tell_end(self, context: Context, resend: bool = False, reminder: bool = False) -> None:
         """The end, with buttons to say the appliance has been seen to, to be reminded later, or to switch it off, and
-        spoken without what the cycle came to, which is no use read out by a voice assistant"""
+        spoken without what the cycle came to, which is no use read out by a voice assistant, unless the end message
+        was written to say it"""
+        title = self._text(CONF_END_TITLE, DEFAULT_TITLE)
+        chosen = bool(self.entry.options.get(CONF_END_MESSAGE))
         await self._supernotify(
             self._text(CONF_END_MESSAGE, self._texts[TEXT_END]),
-            self._text(CONF_END_TITLE, DEFAULT_TITLE),
+            title,
             context,
             resend=resend,
-            spoken=self._text(CONF_END_MESSAGE, self._texts[TEXT_END], summary=False),
+            # a reminder is for whoever is to see to it, not for the whole house to hear again
+            mobile_only=reminder,
+            spoken_message=self._text(CONF_END_MESSAGE, self._texts[TEXT_END], speak=True, title=title)
+            if chosen
+            else self._text(CONF_END_MESSAGE, self._texts[TEXT_END], summary=False),
             actions=self._end_actions() + await self._tap_actions(),
             extra_data={"notification_icon": self.icon, "mobile_push_notification_tag": self.end_tag},
+            # what it came to, the once, a reminder being only to say it's still waiting
+            media=None if reminder else self._media(),
         )
 
+    def _media(self) -> dict[str, str] | None:
+        """A picture from the appliance's own camera, for Supernotify to take as it sends, where it has one that's
+        working, and it hasn't been turned off"""
+        if not self.snapshot or self._known(self.camera_entity_id) is None:
+            return None
+        return {"camera_entity_id": str(self.camera_entity_id)}
+
+    async def _help(self, detail: str | None, context: Context, failed: bool = False) -> None:
+        """A fault that has stopped the appliance, saying what it is where the appliance says, as it's stopped part
+        way through for someone to see to, or stopped for good"""
+        language = self.hass.config.language.split("-")[0]
+        if failed:
+            messages = FAILED_MESSAGES.get(language, FAILED_MESSAGES["en"])
+            headline = messages.get(self.appliance_type or "", messages[""])
+        else:
+            headline = STUCK_MESSAGES.get(language, STUCK_MESSAGES["en"]).replace(NAME_PLACEHOLDER, self.name)
+        message = f"{headline}\n{detail}" if detail else headline
+        title = self._text(CONF_START_TITLE, DEFAULT_TITLE)
+        async with self._sending:
+            if not supernotify_available(self.hass):
+                await self._send_message(message, title, context)
+                return
+            await self._supernotify(
+                message,
+                title,
+                context,
+                resend=True,
+                # what the fault is may be long, and is for reading
+                spoken_message=spoken(f"{title}\n{headline}" if title not in headline else headline),
+                extra_data={"notification_icon": self.icon, "mobile_push_notification_tag": self.problem_tag},
+                actions=await self._tap_actions(),
+                media=self._media(),
+            )
+
+    @property
+    def problem_tag(self) -> str:
+        return f"{self.tag}_problem"
+
     def _end_actions(self) -> list[dict[str, str]]:
-        titles = ACTION_TITLES.get(self.hass.config.language.split("-")[0], ACTION_TITLES["en"])
         buttons = [ACTION_FINISHED, ACTION_REMIND] + ([ACTION_SWITCH_OFF] if self._switchable() else [])
         if self._offering and len(buttons) >= ANDROID_BUTTONS:
             # Android shows only 3, so in place of Remind Later on the one notification it's offered on
             buttons.remove(ACTION_REMIND)
-        actions = [{"action": f"{button}{self.entry.entry_id}", "title": titles[button]} for button in buttons]
+        actions = self._buttons(buttons)
         if self._offering:
             track = translated(self.hass, MAINTENANCE_ACTION_TITLES)[ACTION_TRACK_MAINTENANCE]
             actions.append({"action": f"{ACTION_TRACK_MAINTENANCE}{self.entry.entry_id}", "title": track})
@@ -1260,9 +1391,13 @@ class ApplianceWatcher:
     async def _remind(self, context: Context, now: datetime) -> None:
         self._cancel_reminder = None
         self._reminder_due = None
+        if self.running:
+            # set going again while Home Assistant was off, so with no start seen to stop the last cycle's reminders
+            self._save()
+            return
         self._reminders_sent += 1
         # Supernotify would drop the same message again as a duplicate
-        await self._tell_end(_later(context), resend=True)
+        await self._tell_end(_later(context), resend=True, reminder=True)
         if self.reminder and self._reminders_sent < self.reminder_repeats:
             self._remind_in(self.reminder, context)
         self._save()
@@ -1292,6 +1427,9 @@ class ApplianceWatcher:
         if action == f"{ACTION_FINISHED}{self.entry.entry_id}":
             await self.async_seen_to(event.context)
         elif action == f"{ACTION_REMIND}{self.entry.entry_id}":
+            if self.running:
+                # as above, and the reminder would say the cycle under way is finished
+                return
             self._remind_in(self._snooze_minutes(), event.context)
         elif action == f"{ACTION_SWITCH_OFF}{self.entry.entry_id}" and self._switchable():
             if self.running:
@@ -1310,9 +1448,9 @@ class ApplianceWatcher:
         """The texts of notifications in the language of Home Assistant"""
         return translated(self.hass, NOTIFICATION_TEXTS)
 
-    def _text(self, key: str, default: str, summary: bool = True) -> str:
+    def _text(self, key: str, default: str, summary: bool = True, speak: bool = False, title: str | None = None) -> str:
         """The text chosen for a notification, filled in, and without what the cycle came to where there's to be no
-        summary, as at the end of a Live Activity"""
+        summary, as at the end of a Live Activity, or as a voice assistant is to say it, after its title"""
         text = str(self.entry.options.get(key) or default).replace(NAME_PLACEHOLDER, self.name)
         values: dict[str, str] = {}
         totals = self.totals
@@ -1321,34 +1459,43 @@ class ApplianceWatcher:
             started = self.cycle_started or totals.started
             values[START_TIME_PLACEHOLDER] = format_time(started) if started else ""
         if DURATION_PLACEHOLDER in text:
+            duration = totals.duration if summary else None
             values[DURATION_PLACEHOLDER] = (
-                "" if totals.duration is None or not summary else format_duration(self.hass, totals.duration)
+                "" if duration is None else (speak_duration if speak else format_duration)(self.hass, duration)
             )
-        for placeholder, amount, written in (
-            (ENERGY_PLACEHOLDER, totals.energy, format_energy),
-            (COST_PLACEHOLDER, totals.cost, format_cost),
-            (AREA_PLACEHOLDER, totals.area, format_area),
+        for placeholder, amount, written, said in (
+            (ENERGY_PLACEHOLDER, totals.energy, format_energy, speak_energy),
+            (COST_PLACEHOLDER, totals.cost, format_cost, speak_cost),
+            (AREA_PLACEHOLDER, totals.area, format_area, speak_area),
         ):
             if placeholder in text:
                 # nothing to say of less than a meter can count, rather than none used, or nothing to pay
                 counted = summary and amount is not None and round(amount, 2) > 0
-                values[placeholder] = written(self.hass, amount or 0) if counted else ""
+                values[placeholder] = (said if speak else written)(self.hass, amount or 0) if counted else ""
+        values.update({p: value for p, value in self._more_values(speak).items() if p in text})
         if PROGRAM_PLACEHOLDER in text:
             if not self.program_kept:
                 self.last_program = self._program() or self.last_program
             values[PROGRAM_PLACEHOLDER] = self.last_program
-        if not values:
-            return text
         lines = text.split("\n")
-        filled = [_filled(line, values) for line in lines]
+        filled = [_filled(line, values) for line in lines] if values else lines
         # a line of nothing but a placeholder left empty and its emoji goes, rather than the emoji alone
-        kept = [
+        text = "\n".join(
             line
             for line, before in zip(filled, lines, strict=True)
             if any(c.isalnum() for c in line) or not any(p in before for p in values)
-        ]
+        )
+        if speak:
+            # the title said first, unless the message already names it
+            return spoken(f"{title}\n{text}" if title and title not in text else text)
+        if not values:
+            return text
         # closing up the gaps left where there's nothing to say, line by line
-        return "\n".join(" ".join(line.split()) for line in "\n".join(kept).strip().split("\n"))
+        return "\n".join(" ".join(line.split()) for line in text.strip().split("\n"))
+
+    def _more_values(self, speak: bool) -> dict[str, str]:
+        """Placeholders an appliance of a particular kind has for its messages, filled in"""
+        return {}
 
     def _state(self, key: str) -> State | None:
         """The state of one of the appliance's entities, where it has the entity and its state is known, or failing
@@ -1375,9 +1522,11 @@ class ApplianceWatcher:
     def _number(self, key: str) -> float | None:
         state = self._state(key)
         try:
-            return float(state.state) if state is not None else None
+            number = float(state.state) if state is not None else None
         except ValueError:
             return None
+        # `nan` or `inf`, as a sensor with no unit may say, being no reading at all
+        return number if number is None or math.isfinite(number) else None
 
     def _progress(self) -> int | None:
         progress = self._number(PROGRESS_KEY)
@@ -1407,10 +1556,13 @@ class ApplianceWatcher:
         return shown
 
     def _stage(self) -> str | None:
-        """The phase of the cycle the appliance is in, where its integration tells, for a subclass to work out where
-        its integration tells it some other way"""
+        """What the appliance is doing within its cycle, where its integration tells, or what it last told while it
+        says nothing in particular, as a 3D printer does in the moments before it finishes"""
         stage = self._state(STAGE_KEY)
-        return self._translated(stage) if stage is not None and stage.state not in STAGES_NONE else None
+        if stage is not None and stage.state not in STAGES_NONE:
+            self._last_stage = self._translated(stage)
+            return self._last_stage
+        return self._last_stage if self.running else None
 
     def _state_shown(self) -> str | None:
         """The state of the cycle, where it says more than that it's running, such as paused"""
@@ -1476,6 +1628,9 @@ class ApplianceWatcher:
 
     def _finish_time(self) -> datetime | None:
         """When the cycle will finish, as the appliance says, or as long from now as it says is left"""
+        if self.appliance_type == "3d_printer" and (left := self._seconds(REMAINING_TIME_KEY)) is not None and left > 0:
+            # a printer's time left is fresher than its finish time, which can stay where it was through a pause
+            return dt_util.utcnow() + timedelta(seconds=left)
         state = self._state(FINISH_TIME_KEY)
         if state is not None and (finish_time := dt_util.parse_datetime(state.state)) is not None:
             return finish_time
@@ -1495,6 +1650,14 @@ class ApplianceWatcher:
         return async_translate_state(
             self.hass, state.state, state.domain, entity.platform, entity.translation_key, None
         )
+
+    def _live_buttons(self) -> list[dict[str, str]]:
+        """Buttons on the Live Activity, for what can be done with the appliance while it runs"""
+        return []
+
+    def _buttons(self, buttons: list[str]) -> list[dict[str, str]]:
+        titles = translated(self.hass, ACTION_TITLES)
+        return [{"action": f"{button}{self.entry.entry_id}", "title": titles[button]} for button in buttons]
 
     async def _tap_actions(self) -> list[dict[str, str]]:
         """Where a tap on the notification goes, if a dashboard has been chosen, as a notification level action
@@ -1518,14 +1681,20 @@ class ApplianceWatcher:
         if progress is not None:
             data["progress"] = progress
             data["progress_max"] = 100
-        finish_time = self._finish_time()
-        if finish_time is not None and self.live_timer:
+        # no counting down while paused, since the time left stands still
+        self.shown_paused = self._paused()
+        finish_time = None if self.shown_paused or not self.live_timer else self._finish_time()
+        if finish_time is not None:
             data["chronometer"] = True
             data["when"] = int(finish_time.timestamp())
+            # Android only: the phone itself takes it away a while after the finish, so that one which missed the
+            # end isn't left counting on below zero, and each update, as one still running sends, puts that off
+            left = max(int(finish_time.timestamp() - dt_util.utcnow().timestamp()), 0)
+            data["timeout"] = left + LIVE_TIMEOUT_MARGIN
         elif progress is not None:
             # the Android status bar chip shows this in place of the time left, so only with no time to show, and
             # short, since a longer text leaves the chip with only its icon
-            data["critical_text"] = PROGRESS_CHIP.format(progress=progress)
+            data["critical_text"] = self._chip(progress)
         return data
 
     @property
@@ -1608,6 +1777,26 @@ class ApplianceWatcher:
             return False
         return True
 
+    def _chip(self, progress: int) -> str:
+        return PROGRESS_CHIP.format(progress=progress)
+
+    def _paused(self) -> bool:
+        return False
+
+    async def _live_refresh(self, context: Context) -> None:
+        """Bring the Live Activity up to date with what the appliance is doing, with nothing to notify"""
+        async with self._sending:
+            if not self.running:
+                return
+            progress = self._progress()
+            # with nothing else to say, what it said as it started, which a pause may have replaced
+            message = self._phase() or (
+                self._progress_message(progress)
+                if progress is not None
+                else self._text(CONF_START_MESSAGE, self._texts[TEXT_START])
+            )
+            await self._tell(message, False, context)
+
     async def _supernotify(
         self,
         message: str,
@@ -1617,12 +1806,15 @@ class ApplianceWatcher:
         resend: bool = False,
         extra_data: dict[str, Any] | None = None,
         actions: list[dict[str, str]] | None = None,
-        spoken: str | None = None,
+        spoken_message: str | None = None,
+        media: dict[str, str] | None = None,
     ) -> None:
         data: dict[str, Any] = {"message": message, "title": title} | self._source()
-        if spoken and spoken != message:
-            # what's read out by a voice assistant, Supernotify's own since v2.8.0
-            data["spoken_message"] = spoken
+        if media:
+            data["media"] = media
+        if spoken_message and spoken_message.rstrip(".") != message.rstrip(".") and not mobile_only:
+            # what Alexa or a speaker says, with no emoji and the numbers in words
+            data["spoken_message"] = spoken_message
         if actions:
             data["actions"] = actions
         if resend:
@@ -1693,6 +1885,21 @@ class HomeConnectWatcher(ApplianceWatcher):
         self.over_by_stage: bool = False
         # started, and waiting a moment for the program and stage to be reported before that's told
         self.starting: bool = False
+        self.appliance_type: str | None = None
+        self.notify_problem: bool = entry.options.get(CONF_NOTIFY_PROBLEM, True)
+        self.live_count: str = entry.options.get(CONF_LIVE_COUNT, LIVE_COUNT_PERCENT)
+        # a fault told of while paused, the once until it's going again, however often it drops off the network
+        self._helped: bool = False
+        # when the cycle was given up, for a fault that may be reported a moment after, as what gave it up
+        self._abandoned_at: datetime | None = None
+        # when the Live Activity was last brought up to date for a layer
+        self._layer_shown: datetime | None = None
+        self.filament_price: float = float(entry.options.get(CONF_FILAMENT_PRICE) or 0)
+        self.cooled_temperature: float = float(entry.options.get(CONF_COOLED_TEMPERATURE) or 0)
+        # the grams and metres of filament the print just over took, kept for its reminders
+        self._filament: tuple[float | None, float | None] = (None, None)
+        # waiting for the bed to cool, after a print
+        self._cancel_cooling: CALLBACK_TYPE | None = None
 
     @callback
     def async_start(self) -> None:
@@ -1702,6 +1909,8 @@ class HomeConnectWatcher(ApplianceWatcher):
             self.name = device.name_by_user or device.name or self.name
         entity_registry = er.async_get(self.hass)
         for entity in appliance_entities(entity_registry, device_id):
+            if entity.domain == CAMERA_DOMAIN and not entity.disabled:
+                self.camera_entity_id = self.camera_entity_id or entity.entity_id
             key = role_key(entity)
             if key is None or entity.disabled:
                 continue
@@ -1731,8 +1940,11 @@ class HomeConnectWatcher(ApplianceWatcher):
                 self._cycle_profiles[entity_id] = profile_for(registered.platform)
         if self.profile.stage_from_cycle:
             self.entity_ids.setdefault(STAGE_KEY, self.cycle_entity_id)
-        # the type of appliance isn't kept anywhere to be read, but its programs, entities or model are named for it
-        appliance_type = device_type(self.hass, device_id, self.profile)
+        # the type of appliance isn't kept anywhere to be read, but its programs, entities or model are named for it,
+        # and a platform of only the one type, as a 3D printer's, is that type whatever its device says
+        appliance_type = PLATFORM_TYPES.get(cycle.platform if cycle else "") or device_type(
+            self.hass, device_id, self.profile
+        )
         self.appliance_type = appliance_type or name_type(self.hass, self.name)
         self.icon = TYPE_ICONS.get(appliance_type or "", self._name_icon())
         # the one phase there is to know of is an oven warming up, Home Connect reporting none for anything else
@@ -1750,23 +1962,33 @@ class HomeConnectWatcher(ApplianceWatcher):
             # still the cycle under way before Home Assistant restarted, whatever it has done since, so not started again
             self.running = True
             self.preheated = bool(phase.get("preheated", True))
+            # a fault already told of isn't told again as it's found still there
+            self._helped = bool(phase.get("helped"))
             if (due := _time(self._restored.get("end_due"))) is not None:
                 self._end_at(due, self._settled, Context())
         elif phase.get("over_by_stage") or phase.get("starting"):
             # over by its stage while still running, or yet to be told of as started
             self.running = False
             self.over_by_stage = bool(phase.get("over_by_stage"))
+        filament = phase.get("filament")
+        if isinstance(filament, list) and len(filament) == 2:
+            # what the print just over took, for its reminders
+            weight, length = (float(v) if isinstance(v, (int, float)) else None for v in filament)
+            self._filament = (weight, length)
 
         cycle_entity_ids = [e for e in (self.cycle_entity_id, self.fallback_cycle_entity_id) if e]
         self.entry.async_on_unload(async_track_state_change_event(self.hass, cycle_entity_ids, self._cycle_changed))
         self.entry.async_on_unload(self._keep_running)
         self.entry.async_on_unload(self._forget_preheated)
+        self.entry.async_on_unload(self._stop_cooling)
         for keys, listener in (
             # and its finish, which an appliance may put back, as a dryer does, with no change of its progress
             ((PROGRESS_KEY, FINISH_TIME_KEY, REMAINING_TIME_KEY), self._progress_changed),
             ((STAGE_KEY,), self._stage_changed),
             ((CAVITY_TEMPERATURE_KEY, TARGET_TEMPERATURE_KEY), self._temperature_changed),
             (PREHEAT_FINISHED_KEYS, self._preheat_finished),
+            ((PROBLEM_KEY,), self._problem_changed),
+            ((LAYER_KEY,) if self.live_count == LIVE_COUNT_LAYERS else (), self._layer_changed),
         ):
             if entity_ids := [ids[key] for ids in (self.entity_ids, self.fallback_ids) for key in keys if key in ids]:
                 self.entry.async_on_unload(async_track_state_change_event(self.hass, entity_ids, listener))
@@ -1786,7 +2008,13 @@ class HomeConnectWatcher(ApplianceWatcher):
         self._save()
 
     def _phase_data(self) -> dict[str, Any]:
-        return {"preheated": self.preheated, "over_by_stage": self.over_by_stage, "starting": self.starting}
+        return {
+            "preheated": self.preheated,
+            "over_by_stage": self.over_by_stage,
+            "starting": self.starting,
+            "helped": self._helped,
+            "filament": list(self._filament),
+        }
 
     def _traced_roles(self) -> dict[str, str]:
         roles = {entity_id: f"fallback_{key}" for key, entity_id in self.fallback_ids.items()}
@@ -1833,9 +2061,6 @@ class HomeConnectWatcher(ApplianceWatcher):
         cavity = self._state(CAVITY_TEMPERATURE_KEY)
         return cavity.attributes.get(ATTR_UNIT_OF_MEASUREMENT, "°") if cavity is not None else "°"
 
-    def _progress_message(self, progress: int) -> str:
-        return self._preheat_message() or super()._progress_message(progress)
-
     def _stage(self) -> str | None:
         """Warming up, as the phase, Home Connect reporting none of its own"""
         return self._preheat_message() or super()._stage()
@@ -1843,10 +2068,261 @@ class HomeConnectWatcher(ApplianceWatcher):
     def _details(self) -> list[str]:
         """With how hot it is once it's up to heat, after the last of what's shown"""
         details, current = super()._details(), self._number(CAVITY_TEMPERATURE_KEY)
+        if self.appliance_type in PLATFORM_TYPES.values():
+            # a 3D printer, without its print, the name of a print often being that of its settings, and long, but with
+            # how far it's got
+            print_name = self._program()
+            details = [detail for detail in details if detail != print_name]
+            if (layer := self._layer_text()) is not None:
+                details.append(layer if details else layer[:1].upper() + layer[1:])
+            return details
         if not details or current is None or self._preheat_message() is not None:
             return details
         details[-1] = OVEN_MESSAGE.format(program=details[-1], current=f"{current:g}", unit=self._temperature_unit())
         return details
+
+    def _progress_message(self, progress: int) -> str:
+        if message := self._preheat_message():
+            return message
+        if (layer := self._layer_text()) is not None:
+            return layer[:1].upper() + layer[1:]
+        return super()._progress_message(progress)
+
+    @property
+    def has_filament(self) -> bool:
+        """Whether the appliance says how much filament a print takes, as a 3D printer does"""
+        return WEIGHT_KEY in self.entity_ids
+
+    @property
+    def has_bed(self) -> bool:
+        """Whether the appliance says how hot its bed is, as a 3D printer does"""
+        return BED_TEMPERATURE_KEY in self.entity_ids
+
+    def _filament_now(self) -> tuple[float | None, float | None]:
+        weight, length = self._number(WEIGHT_KEY), self._number(LENGTH_KEY)
+        return (weight or None, length or None)
+
+    def _more_values(self, speak: bool) -> dict[str, str]:
+        """The filament a print takes, as it runs, or took, once it's over, and its cost, empty where not known"""
+        weight, length = self._filament_now() if self.running else self._filament
+        language = self.hass.config.language.split("-")[0]
+        grams, metres = ("grammi", "metri") if language == "it" else ("grams", "metres")
+        values = {
+            WEIGHT_PLACEHOLDER: "",
+            LENGTH_PLACEHOLDER: "",
+            FILAMENT_COST_PLACEHOLDER: "",
+        }
+        if weight is not None:
+            values[WEIGHT_PLACEHOLDER] = format_amount(
+                self.hass, weight, grams if speak else "g", 0 if weight >= 10 else 1
+            )
+            if self.filament_price > 0 and (cost := weight / 1000 * self.filament_price) >= 0.005:
+                values[FILAMENT_COST_PLACEHOLDER] = (speak_cost if speak else format_cost)(self.hass, cost)
+        if length is not None:
+            values[LENGTH_PLACEHOLDER] = format_amount(self.hass, length, metres if speak else "m", 2)
+        return values
+
+    async def _ended(self, finished: bool, context: Context) -> None:
+        self._filament = self._filament_now()
+        await super()._ended(finished, context)
+        if finished:
+            self._watch_cooling(context)
+
+    @callback
+    def _watch_cooling(self, context: Context) -> None:
+        """Tell once the bed is cool enough for the print to come off, where that's been asked for"""
+        self._stop_cooling()
+        entity_id = self.entity_ids.get(BED_TEMPERATURE_KEY)
+        if self.cooled_temperature <= 0 or entity_id is None:
+            return
+
+        async def bed_changed(event: Event[EventStateChangedData]) -> None:
+            await self._cooling(context)
+
+        stop_listening = async_track_state_change_event(self.hass, entity_id, bed_changed)
+
+        # nor for ever, in case it never cools that far
+        @callback
+        def waited(now: datetime) -> None:
+            self._stop_cooling()
+
+        stop_waiting = async_call_later(self.hass, COOLING_WAIT, waited)
+
+        @callback
+        def stop() -> None:
+            stop_listening()
+            stop_waiting()
+
+        self._cancel_cooling = stop
+        self.entry.async_create_task(self.hass, self._cooling(context))
+
+    @callback
+    def _stop_cooling(self) -> None:
+        if self._cancel_cooling is not None:
+            self._cancel_cooling()
+            self._cancel_cooling = None
+
+    async def _cooling(self, context: Context) -> None:
+        bed = self._state(BED_TEMPERATURE_KEY)
+        temperature = self._number(BED_TEMPERATURE_KEY)
+        if self._cancel_cooling is None or bed is None or temperature is None:
+            return
+        unit = bed.attributes.get(ATTR_UNIT_OF_MEASUREMENT, "°")
+        system = self.hass.config.units.temperature_unit
+        # the threshold is in the units Home Assistant is set to, the bed in its own
+        if unit in TemperatureConverter.VALID_UNITS and unit != system:
+            if TemperatureConverter.convert(temperature, unit, system) >= self.cooled_temperature:
+                return
+        elif temperature >= self.cooled_temperature:
+            return
+        self._stop_cooling()
+        language = self.hass.config.language.split("-")[0]
+        text = COOLED_MESSAGES.get(language, COOLED_MESSAGES["en"]).format(temperature=f"{round(temperature)}{unit}")
+        title = self._text(CONF_END_TITLE, DEFAULT_TITLE)
+        async with self._sending:
+            if not supernotify_available(self.hass):
+                await self._send_message(text, title, context)
+                return
+            # for whoever is to take it off, not for the whole house to hear
+            await self._supernotify(
+                text,
+                title,
+                context,
+                mobile_only=True,
+                resend=True,
+                extra_data={"notification_icon": self.icon, "mobile_push_notification_tag": f"{self.tag}_cooled"},
+                actions=await self._tap_actions(),
+            )
+
+    @property
+    def has_problem(self) -> bool:
+        """Whether the appliance reports the fault that stops it"""
+        return PROBLEM_KEY in self.entity_ids
+
+    @property
+    def has_layers(self) -> bool:
+        """Whether the appliance counts its cycle in layers, as a 3D printer does"""
+        return LAYER_KEY in self.entity_ids and LAYERS_KEY in self.entity_ids
+
+    def _layers(self) -> tuple[int, int] | None:
+        """The layer it's on, and of how many, counted that way where chosen, once it's on the first"""
+        if self.live_count != LIVE_COUNT_LAYERS:
+            return None
+        layer, layers = self._number(LAYER_KEY), self._number(LAYERS_KEY)
+        if layer is None or layers is None or layer < 1 or layers < 1:
+            return None
+        return int(layer), int(layers)
+
+    def _layer_text(self) -> str | None:
+        if (layers := self._layers()) is None:
+            return None
+        text = LAYER_MESSAGES.get(self.hass.config.language.split("-")[0], LAYER_MESSAGES["en"])
+        return text.format(layer=layers[0], layers=layers[1])
+
+    async def _layer_changed(self, event: Event[EventStateChangedData]) -> None:
+        """Another layer, shown no more often than mobile platforms allow, a small print going through its layers
+        quicker than they'll show them"""
+        now = dt_util.utcnow()
+        if not self.running or self._paused() or self._layers() is None or not supernotify_available(self.hass):
+            return
+        if self._layer_shown is not None and (now - self._layer_shown).total_seconds() < LAYER_REFRESH:
+            return
+        self._layer_shown = now
+        await self._live_refresh(event.context)
+
+    def _chip(self, progress: int) -> str:
+        if (layers := self._layers()) is not None:
+            return LAYER_CHIP.format(layer=layers[0], layers=layers[1])
+        return super()._chip(progress)
+
+    def _live_buttons(self) -> list[dict[str, str]]:
+        """Pause while it runs, and carry on once paused, where the appliance has buttons for them"""
+        state = self._cycle_state()
+        if not self.running or state is None:
+            return []
+        if state.state in STATES_PAUSED:
+            return self._buttons([ACTION_RESUME]) if RESUME_KEY in self.entity_ids else []
+        if state.state in STATES_RUN and PAUSE_KEY in self.entity_ids:
+            return self._buttons([ACTION_PAUSE])
+        return []
+
+    async def _action_pressed(self, event: Event) -> None:
+        buttons = {ACTION_PAUSE: PAUSE_KEY, ACTION_RESUME: RESUME_KEY}
+        action = str(event.data.get("action") or "")
+        key = next((k for button, k in buttons.items() if action == f"{button}{self.entry.entry_id}"), None)
+        if key is None:
+            await super()._action_pressed(event)
+            return
+        if not self.running or (entity_id := self.entity_ids.get(key)) is None:
+            # a button left on a Live Activity of a cycle since over
+            return
+        try:
+            await self.hass.services.async_call(
+                "button", "press", {ATTR_ENTITY_ID: entity_id}, blocking=True, context=event.context
+            )
+        except HomeAssistantError:
+            _LOGGER.exception("APPLIANCES %s of %s failed", key, self.name)
+
+    def _problem(self) -> str | None:
+        """What the fault is, where the appliance reports one that's stopped it, else None. Said by the integration in
+        its own words, or failing that the first serious one of its others, and empty if neither says"""
+        problem = self._state(PROBLEM_KEY)
+        if problem is None or problem.state != STATE_ON:
+            return None
+        text = str(problem.attributes.get(PROBLEM_TEXT_ATTRIBUTE) or "").strip()
+        if text and text.lower() != "unknown":
+            return text
+        faults = self._state(FAULTS_KEY)
+        if faults is not None and faults.state == STATE_ON:
+            index = 1
+            while (fault := faults.attributes.get(FAULT_TEXT_ATTRIBUTE.format(index=index))) is not None:
+                severity = str(faults.attributes.get(FAULT_SEVERITY_ATTRIBUTE.format(index=index)) or "").lower()
+                if severity in FAULTS_SERIOUS and str(fault).strip():
+                    return str(fault).strip()
+                index += 1
+        return ""
+
+    async def _problem_changed(self, event: Event[EventStateChangedData]) -> None:
+        """A fault reported a moment after the cycle state it caused"""
+        await self._problem_check(event.context)
+
+    async def _problem_check(self, context: Context) -> None:
+        """Tell of a fault that has stopped the appliance, whether it reached the cycle state first or the fault"""
+        if not self.notify_problem or (detail := self._problem()) is None:
+            return
+        cycle = self._cycle_state()
+        if self.running and cycle is not None and cycle.state in STATES_PAUSED:
+            if not self._helped:
+                self._helped = True
+                self._save()
+                await self._help(detail or None, context)
+        elif (
+            not self.running
+            and self._abandoned_at is not None
+            and (dt_util.utcnow() - self._abandoned_at).total_seconds() <= PROBLEM_SETTLE
+        ):
+            # once only, for the cycle given up
+            self._abandoned_at = None
+            await self._help(detail or None, context, failed=True)
+
+    async def _problem_cleared(self, context: Context) -> None:
+        """Going again after a fault was told of, so its notification is out of date"""
+        if not self._helped:
+            return
+        self._helped = False
+        self._save()
+        if supernotify_available(self.hass):
+            await self._supernotify(
+                self.name,
+                self.name,
+                context,
+                mobile_only=True,
+                extra_data={"mobile_push_notification_tag": self.problem_tag, "mobile_push_clear_notification": True},
+            )
+
+    def _paused(self) -> bool:
+        # as every integration has it, LG ThinQ saying `paused` as well as `pause`
+        return self._cycle_value(self._cycle_state()) in STATES_PAUSED
 
     async def _temperature_changed(self, event: Event[EventStateChangedData]) -> None:
         if not self.running:
@@ -1960,9 +2436,15 @@ class HomeConnectWatcher(ApplianceWatcher):
             self._keep_running()
             self._save()
             if self.running:
-                # carrying on, from paused perhaps
-                await self._tell_state(context)
-            if self.running or self.starting:
+                if self.shown_paused:
+                    # going again, so counting down again
+                    await self._live_refresh(context)
+                else:
+                    # carrying on, from waiting for something to be done perhaps
+                    await self._tell_state(context)
+                await self._problem_cleared(context)
+                return
+            if self.starting:
                 return
             # a moment for the program and stage, which may come just after, to be what's told
             self.starting = True
@@ -1977,6 +2459,10 @@ class HomeConnectWatcher(ApplianceWatcher):
                 self._save()
                 return
             self.running = True
+            self._helped = False
+            self._abandoned_at = None
+            # the last print's bed is no longer what's waited for
+            self._stop_cooling()
             # unless it's hot already, from not long having been off
             temperatures = self._temperatures()
             self.preheated = temperatures is not None and temperatures[0] >= temperatures[1]
@@ -1989,8 +2475,12 @@ class HomeConnectWatcher(ApplianceWatcher):
             await self._started(context)
         elif not self.running:
             return
+        elif state in STATES_PAUSED:
+            await self._live_refresh(context)
+            # stopped by a fault for someone to see to, unless it's only been paused
+            await self._problem_check(context)
         elif state in STATES_ACTIVE:
-            # paused, or waiting for something to be done, still the same cycle
+            # waiting for something to be done, still the same cycle
             await self._tell_state(context)
         elif state in STATES_SETTLING:
             if self._cancel_end is None:
@@ -1999,7 +2489,15 @@ class HomeConnectWatcher(ApplianceWatcher):
         elif state in STATES_FINISHED:
             await self._cycle_over(True, context)
         elif state in STATES_ABANDONED:
+            # given up by a fault, told of with what it was, or stopped by hand, which needs no telling, the fault
+            # read as it's given up, since closing its Live Activity may take a while, and one reported a moment
+            # after still taken for what gave it up
+            self._abandoned_at = dt_util.utcnow()
+            fault = self._problem() if self.notify_problem else None
             await self._cycle_over(False, context)
+            if fault is not None:
+                self._abandoned_at = None
+                await self._help(fault or None, context, failed=True)
         # anything else, such as `unavailable` while the vendor cloud is away, leaves the cycle as it was
 
     async def _fallback_over(self, context: Context) -> None:
@@ -2030,7 +2528,8 @@ class HomeConnectWatcher(ApplianceWatcher):
         if new_state.state in STAGES_FINISHED:
             await self._over_by_stage(event.context)
             return
-        if not supernotify_available(self.hass):
+        if new_state.state in STAGES_NONE or not supernotify_available(self.hass):
+            # nothing in particular, as a 3D printer says in the moments before it finishes, leaves what it was doing
             return
         async with self._sending:
             if self.running and (message := self._phase()):
@@ -2051,6 +2550,8 @@ class HomeConnectWatcher(ApplianceWatcher):
         self._forget_preheated()
         self.running = False
         await self._ended(finished, context)
+        # whatever it needed help with is over with it
+        await self._problem_cleared(context)
 
 
 class PowerWatcher(ApplianceWatcher):
@@ -2113,6 +2614,7 @@ class PowerWatcher(ApplianceWatcher):
             # drawing power again, the same cycle or one not yet long enough to count, so with no end to wait for
             self._end_due = None
             self.cycle_stopped = None
+            self._stop_unseen = False
             if self.pending:
                 self._count(Context())
         elif drawing is False and (self.running or self.pending):
@@ -2136,10 +2638,7 @@ class PowerWatcher(ApplianceWatcher):
 
     def _drawing(self, state: State | None) -> bool | None:
         """Whether more power than the threshold is drawn, None if the power isn't known"""
-        try:
-            power = float(state.state) if state is not None else None
-        except ValueError:
-            power = None
+        power = _float(state)
         if state is None or power is None:
             return None
         unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
@@ -2271,6 +2770,8 @@ class VacuumWatcher(ApplianceWatcher):
         self._cancel_end: CALLBACK_TYPE | None = None
         # what it's waiting to see last, back on its dock or stuck
         self._pending: str | tuple[str, ...] | None = None
+        # what the Live Activity last said it was doing, cleaning, paused or on its way back
+        self._shown_activity: str | None = None
         # not yet known whether it was cleaning when Home Assistant started, until it says something telling
         self._unsure = False
         # how long it stays back on its dock before its cleaning is over, where its own progress doesn't say
@@ -2285,6 +2786,9 @@ class VacuumWatcher(ApplianceWatcher):
         self._set_off: datetime | None = None
         # its progress has dropped below 100 since it set off, so isn't what the cleaning before left
         self._progressing = False
+        # left paused away from its dock: the wait to tell of it, and whether it has been, to take back once it goes on
+        self._cancel_paused: CALLBACK_TYPE | None = None
+        self._paused_told = False
         # the last number each of its percentages gave, to go by when one comes back from being unavailable, as
         # Roborock's do whenever its cloud connection drops, which can be just as the vacuum heads back at 100
         self._percents: dict[str, float] = {}
@@ -2401,6 +2905,7 @@ class VacuumWatcher(ApplianceWatcher):
             quirk: bool(self.entry.options.get(f"{CONF_QUIRK_PREFIX}{quirk}", default))
             for quirk, default in self.quirk_defaults.items()
         }
+        self.entry.async_on_unload(self._forget_paused)
         if self._restore():
             self._resume(state)
         if self.running:
@@ -2590,7 +3095,8 @@ class VacuumWatcher(ApplianceWatcher):
         self._set_off = _time(phase.get("set_off"))
         self._job = phase.get("job") if phase.get("job") in self._runnings else None
         job = self._known(self._job)
-        if job is not None and job.state != STATE_ON:
+        done_while_off = job is not None and job.state != STATE_ON
+        if done_while_off:
             # done by its own account while Home Assistant was off
             self._job = None
             self._complete = True
@@ -2599,7 +3105,9 @@ class VacuumWatcher(ApplianceWatcher):
         due = _time(self._restored.get("end_due"))
         activity = state.state if state is not None else None
         context = Context()
-        if kind is not None and due is not None and self._still_waiting(kind, activity):
+        # held open for a running sensor that has since gone off, back on its dock, there's nothing left to hold it for
+        released = kind == VACUUM_HELD_KIND and done_while_off and activity in VACUUM_DONE
+        if kind is not None and due is not None and not released and self._still_waiting(kind, activity):
             self._wait_till(self._stuck_for_good if kind == VACUUM_ERROR else self._settled, kind, context, due)
         elif activity == VACUUM_ERROR:
             self._wait(self._stuck_for_good, VACUUM_ERROR, context)
@@ -2639,14 +3147,11 @@ class VacuumWatcher(ApplianceWatcher):
             return None
         return self._translated(state)
 
-    def _stage(self) -> str | None:
-        stage = self._state(STAGE_KEY)
-        return None if stage is not None and stage.state in VACUUM_STATUSES_NONE else super()._stage()
-
     async def _status_changed(self, event: Event[EventStateChangedData]) -> None:
         """The vacuum moving on within its cleaning, such as from sweeping to relocating"""
         new_state = event.data["new_state"]
-        if not self.running or new_state is None or new_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+        if not self.running or new_state is None or new_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE, *STAGES_NONE):
+            # nothing in particular is nothing to tell, the Live Activity going on saying what it last did
             return
         if self._pending == VACUUM_DONE and new_state.state in VACUUM_PARTWAY_STATUSES:
             # back, and only now saying it's to wash its mop, so not the end after all
@@ -2773,26 +3278,31 @@ class VacuumWatcher(ApplianceWatcher):
             return
         if self._unsure and state != VACUUM_ERROR:
             self._unsure = False
-            if not self.running and state in (VACUUM_CLEANING, VACUUM_PAUSED, VACUUM_RETURNING):
+            if not self.running and state in VACUUM_SHOWN:
                 # cleaning since before Home Assistant started, so already told, and its end still to tell
                 self.running = True
+                self._shown_activity = state
                 self._job = self._running_now(None)
                 self._save()
                 return
         if not self.running:
             if state == VACUUM_CLEANING:
                 self.running = True
+                self._shown_activity = state
                 self._complete = False
                 self._progressing = False
                 self.last_progress_mark = -1
                 self._set_off = new_state.last_changed
                 self._job = self._running_now(self._set_off)
                 await self._started(event.context)
-                # already sweeping, most likely, by the time it's said to be cleaning
-                await self._tell_status(event.context)
+                if STAGE_KEY in self.entity_ids:
+                    # already sweeping, most likely, by the time it's said to be cleaning
+                    await self._tell_status(event.context)
             return
         old_state = event.data["old_state"]
         if state in VACUUM_DONE:
+            # no longer away from its dock, even if its integration then says it's paused there
+            self._forget_paused()
             if self._job is not None:
                 # back, but with its cleaning not over by its own account, as when it recharges to carry on
                 if self._pending != VACUUM_HELD_KIND:
@@ -2849,7 +3359,57 @@ class VacuumWatcher(ApplianceWatcher):
             # cleaning, paused or on its way back is the same cleaning
             self._keep_running()
             self._save()
-            await self._tell_state(event.context)
+            if state == VACUUM_PAUSED:
+                if self._cancel_paused is None and not self._paused_told:
+                    self._cancel_paused = async_call_later(
+                        self.hass, VACUUM_PAUSE_REMIND, partial(self._paused_long, event.context)
+                    )
+            else:
+                await self._carried_on(event.context)
+            if state in VACUUM_SHOWN and state != self._shown_activity:
+                # what it's doing, with the buttons that go with it
+                self._shown_activity = state
+                await self._live_refresh(event.context)
+
+    def _stage(self) -> str | None:
+        """What it's doing: its own status where its integration reports one, as Roborock does, or else whether it's
+        cleaning, paused or on its way back, and nothing for a status that says no more than that it's going"""
+        status = self._state(STAGE_KEY)
+        if status is not None and status.state in VACUUM_STATUSES_NONE:
+            return None
+        if STAGE_KEY in self.entity_ids and (stage := super()._stage()) is not None:
+            return stage
+        state = self.hass.states.get(self.cycle_entity_id) if self.cycle_entity_id else None
+        return self._translated(state) if state is not None and state.state in VACUUM_SHOWN else None
+
+    def _live_buttons(self) -> list[dict[str, str]]:
+        state = self.hass.states.get(self.cycle_entity_id) if self.cycle_entity_id else None
+        if state is None or not self.running:
+            return []
+        features = int(state.attributes.get(ATTR_SUPPORTED_FEATURES) or 0)
+        buttons: list[str] = []
+        if state.state == VACUUM_PAUSED:
+            if features & VacuumEntityFeature.START:
+                buttons.append(ACTION_RESUME)
+        elif state.state != VACUUM_RETURNING and features & VacuumEntityFeature.PAUSE:
+            buttons.append(ACTION_PAUSE)
+        if state.state != VACUUM_RETURNING and features & VacuumEntityFeature.RETURN_HOME:
+            buttons.append(ACTION_RETURN)
+        return self._buttons(buttons)
+
+    async def _action_pressed(self, event: Event) -> None:
+        services = {ACTION_PAUSE: "pause", ACTION_RESUME: "start", ACTION_RETURN: "return_to_base"}
+        action = str(event.data.get("action") or "")
+        service = next((s for button, s in services.items() if action == f"{button}{self.entry.entry_id}"), None)
+        if service is None:
+            await super()._action_pressed(event)
+            return
+        try:
+            await self.hass.services.async_call(
+                TYPE_VACUUM, service, {ATTR_ENTITY_ID: self.cycle_entity_id}, blocking=True, context=event.context
+            )
+        except HomeAssistantError:
+            _LOGGER.exception("APPLIANCES %s of %s failed", service, self.name)
 
     @callback
     def _wait(
@@ -2880,13 +3440,63 @@ class VacuumWatcher(ApplianceWatcher):
         self._end_waited()
         self._pending = None
         self.running = False
+        await self._carried_on(context)
         await self._ended(True, _later(context))
+
+    @callback
+    def _forget_paused(self) -> None:
+        if self._cancel_paused is not None:
+            self._cancel_paused()
+            self._cancel_paused = None
+
+    async def _paused_long(self, context: Context, now: datetime) -> None:
+        """Still paused away from its dock a while after it was, told the once, to phones, with its buttons"""
+        self._cancel_paused = None
+        state = self.hass.states.get(self.cycle_entity_id) if self.cycle_entity_id else None
+        if not self.running or state is None or state.state != VACUUM_PAUSED:
+            return
+        self._paused_told = True
+        paused = PAUSED_MESSAGES.get(self.hass.config.language.split("-")[0], PAUSED_MESSAGES["en"])
+        message = paused.replace(NAME_PLACEHOLDER, self.name).replace("{minutes}", str(VACUUM_PAUSE_REMIND // 60))
+        title = self._text(CONF_START_TITLE, DEFAULT_TITLE)
+        async with self._sending:
+            if not supernotify_available(self.hass):
+                await self._send_message(message, title, _later(context))
+                return
+            await self._supernotify(
+                message,
+                title,
+                _later(context),
+                mobile_only=True,
+                resend=True,
+                actions=self._live_buttons() + await self._tap_actions(),
+                extra_data={"notification_icon": self.icon, "mobile_push_notification_tag": f"{self.tag}_paused"},
+            )
+
+    async def _carried_on(self, context: Context) -> None:
+        """No longer paused, so not to be told of, or no longer told of where it was"""
+        self._forget_paused()
+        if not self._paused_told:
+            return
+        self._paused_told = False
+        if supernotify_available(self.hass):
+            await self._supernotify(
+                self.name,
+                self.name,
+                context,
+                mobile_only=True,
+                extra_data={
+                    "mobile_push_notification_tag": f"{self.tag}_paused",
+                    "mobile_push_clear_notification": True,
+                },
+            )
 
     async def _stuck_for_good(self, context: Context, now: datetime) -> None:
         # stopped where it is, so no end to tell, only that it can't go on without someone
         self._end_waited()
         self._pending = None
         self.running = False
+        await self._carried_on(context)
         await self._ended(False, _later(context))
         await self._stuck(_later(context))
 

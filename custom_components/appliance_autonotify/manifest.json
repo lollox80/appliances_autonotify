@@ -2,6 +2,7 @@
     "domain": "appliance_autonotify",
     "name": "Appliance Auto Notify",
     "after_dependencies": [
+        "bambu_lab",
         "ecovacs",
         "energy",
         "frontend",

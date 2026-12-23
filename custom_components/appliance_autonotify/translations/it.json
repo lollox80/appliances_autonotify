@@ -80,7 +80,10 @@
                     "live_timer": "Timer della Live Activity",
                     "live_show": "La Live Activity mostra",
                     "live_step": "Passi di avanzamento della Live Activity",
-                    "maintenance": "Segui la manutenzione"
+                    "maintenance": "Segui la manutenzione",
+                    "notify_problem": "Notifica i guasti",
+                    "snapshot": "Foto dalla sua telecamera",
+                    "live_count": "Conta l'avanzamento in"
                 },
                 "data_description": {
                     "notify_start": "Invia una notifica quando l'elettrodomestico parte. Se disattivato, la Live Activity viene comunque aperta, senza suono e solo sui telefoni.",
@@ -93,7 +96,10 @@
                     "live_timer": "Mostra il conto alla rovescia del tempo rimanente sulla Live Activity, se l'elettrodomestico indica quando finirà. Sulla schermata di blocco dell'iPhone il timer prende il posto del messaggio, quindi ciò che è mostrato sotto va nel titolo, per quanto ci sta accanto al nome.",
                     "live_show": "Cosa sta facendo l'elettrodomestico, ciascuno se lo indica e ha qualcosa da dire. Il programma, come Eco 50ºC, si può togliere per un elettrodomestico che usa sempre lo stesso. La fase è la parte del ciclo in corso, come un prelavaggio, l'asciugatura o un robot aspirapolvere che si riposiziona. Lo stato è mostrato solo quando dice più che in funzione, come in pausa o in rientro alla base. Se nel titolo non c'è spazio per tutti, il programma viene tolto per primo.",
                     "live_step": "Quanto spesso viene aggiornata la barra di avanzamento: ogni 5% se non cambiato, con passi più piccoli verso la fine. Ogni aggiornamento è una notifica push a ogni telefono, e l'app Home Assistant limita quante un telefono può riceverne al giorno. Scegli 10% o 20% per riceverne meno, o 2% per una barra più vicina all'elettrodomestico.",
-                    "maintenance": "Conta i cicli, e quanta vita resta alle parti di cui l'apparecchio la riporta, e mette ciò che va fatto nella lista Manutenzione elettrodomestici, con una notifica quando scade. Se è spento viene proposto una volta sulla notifica di fine."
+                    "maintenance": "Conta i cicli, e quanta vita resta alle parti di cui l'apparecchio la riporta, e mette ciò che va fatto nella lista Manutenzione elettrodomestici, con una notifica quando scade. Se è spento viene proposto una volta sulla notifica di fine.",
+                    "notify_problem": "Invia una notifica quando un guasto ferma l'elettrodomestico, dicendo qual è: in pausa a metà, in attesa che qualcuno intervenga, oppure fermo del tutto. Una pausa fatta a mano non è un guasto.",
+                    "snapshot": "Invia una foto dalla telecamera dell'elettrodomestico con la fine e con un guasto.",
+                    "live_count": "Come la Live Activity conta l'avanzamento: in percentuale, oppure per strati, come strato 45/201."
                 },
                 "sections": {
                     "start": {
@@ -113,13 +119,17 @@
                             "reminder": "Promemoria",
                             "reminder_repeats": "Ripetizioni del promemoria",
                             "returns_partway": "Rientra a metà pulizia",
-                            "grace_period": "Attesa alla base"
+                            "grace_period": "Attesa alla base",
+                            "filament_price": "Prezzo del filamento",
+                            "cooled_temperature": "Pronta da staccare sotto"
                         },
                         "data_description": {
                             "reminder": "Minuti dopo i quali la fine viene inviata di nuovo, finché non si preme Finito sulla notifica. 0 per nessun promemoria. Ricordamelo dopo, sulla notifica, attende questo tempo o 30 minuti.",
                             "reminder_repeats": "Quante volte la fine viene inviata di nuovo",
                             "returns_partway": "Se il robot torna alla base durante una pulizia, per lavare il panno, riempire o svuotare un serbatoio, svuotare il contenitore o ricaricarsi. Se sì, tornato alla base direttamente dalla pulizia ha 30 minuti per ripartire. Se no, è la fine, dopo l'attesa alla base qui sotto. Impostato all'inizio in base a ciò che il robot ha: una base come dispositivo a sé, oppure panno o serbatoio dell'acqua.",
-                            "grace_period": "Secondi per cui un robot aspirapolvere deve restare alla base, di ritorno dalla pulizia, prima che la pulizia sia finita, nel caso riparta. Aumentalo per uno che torna a metà per lavare il mop o svuotare il contenitore. Se l'aspirapolvere indica il proprio avanzamento, o se sta pulendo, come fa Roborock, si segue quello, qualunque sia questo valore."
+                            "grace_period": "Secondi per cui un robot aspirapolvere deve restare alla base, di ritorno dalla pulizia, prima che la pulizia sia finita, nel caso riparta. Aumentalo per uno che torna a metà per lavare il mop o svuotare il contenitore. Se l'aspirapolvere indica il proprio avanzamento, o se sta pulendo, come fa Roborock, si segue quello, qualunque sia questo valore.",
+                            "filament_price": "Il prezzo di un chilo di filamento. Per una stampante, {filament_placeholders} nel messaggio di fine diventano il filamento usato dalla stampa, in grammi e metri, e quanto è costato a questo prezzo.",
+                            "cooled_temperature": "Finita una stampa, una notifica ai telefoni quando il piatto è sceso sotto questa temperatura, così la stampa si stacca facilmente. 0 per nessuna."
                         }
                     },
                     "notify": {
@@ -156,7 +166,7 @@
                             "live_actions": "Attività in tempo reale con le azioni live di Supernotify"
                         },
                         "data_description": {
-                            "live_actions": "Avvia, aggiorna e termina l'Attività in tempo reale con le azioni live di Supernotify, che si occupano di aprirla e chiuderla, invece che come parte delle notifiche. È sempre silenziosa, quindi le notifiche di inizio e fine vengono inviate accanto come scelto sopra. Attivo per impostazione predefinita: disattivalo per tornare all'Attività in tempo reale inviata con le notifiche, se dovessero esserci nuovi problemi."
+                            "live_actions": "Avvia, aggiorna e termina l'Attività in tempo reale con le azioni live di Supernotify, che si occupano di aprirla e chiuderla, invece che come parte delle notifiche. È sempre silenziosa, quindi le notifiche di inizio e fine vengono inviate accanto come scelto sopra. Attivo per impostazione predefinita: disattivalo per tornare all'Attività in tempo reale inviata con le notifiche, se dovessero esserci nuovi problemi, o per avere i pulsanti, come quello per mettere in pausa la stampante 3D o il robot, che le azioni live non hanno."
                         }
                     },
                     "capabilities": {
@@ -227,6 +237,12 @@
         "add": {
             "options": {
                 "power": "Elettrodomestico con misura di potenza"
+            }
+        },
+        "live_count": {
+            "options": {
+                "percent": "Percentuale",
+                "layers": "Strati"
             }
         }
     },

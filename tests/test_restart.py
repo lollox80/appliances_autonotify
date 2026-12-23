@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -12,6 +13,8 @@ from homeassistant.util import dt as dt_util
 from custom_components.appliance_autonotify.const import (
     CYCLE_SETTLE,
     CYCLE_STORE_VERSION,
+    VACUUM_COMPLETE_SETTLE,
+    VACUUM_HELD_SETTLE,
     VACUUM_MIDWAY_SETTLE,
     VACUUM_SETTLE,
 )
@@ -19,7 +22,7 @@ from tests.ha_testing import MockConfigEntry
 
 from .conftest import add_appliance, mock_supernotify, setup_watcher
 from .test_live_actions import mock_live
-from .test_vacuum import add_vacuum, setup_vacuum
+from .test_vacuum import add_running, add_vacuum, setup_vacuum
 from .test_watcher import PIZZA, ended, pass_time, set_state, set_temperature, setup_power_watcher, start_oven
 
 if TYPE_CHECKING:
@@ -53,6 +56,11 @@ async def wait(hass: HomeAssistant, freezer: FrozenDateTimeFactory, seconds: flo
 
 def messages(calls: list[Any]) -> list[str]:
     return [call.data["message"] for call in calls]
+
+
+def said(calls: list[Any]) -> list[str]:
+    """The messages, leaving out the silent updates of a Live Activity as it pauses, goes again or heads back"""
+    return [call.data["message"] for call in calls if not call.data.get("extra_data", {}).get("silent")]
 
 
 async def test_power_end_waited_for_through_a_restart(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
@@ -160,6 +168,30 @@ async def test_power_not_yet_a_cycle_counted_through_a_restart(
     assert messages(calls) == ["Washer started"]
 
 
+async def test_no_reminder_of_the_last_cycle_once_started_again_while_off(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    calls = mock_supernotify(hass)
+    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W"})
+    entry = await setup_power_watcher(hass, grace_period=120, reminder=20)
+    await set_state(hass, POWER, "1800")
+    await set_state(hass, POWER, "0")
+    await wait(hass, freezer, 120)
+    told = len(calls)
+
+    # emptied and set going again while Home Assistant was off
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(POWER, "1800", {"unit_of_measurement": "W"})
+    freezer.tick(60)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.running
+
+    await wait(hass, freezer, 20 * 60)
+    assert len(calls) == told
+
+
 async def test_vacuum_end_waited_for_through_a_restart(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     device_id, vacuum = add_vacuum(hass)
     calls = mock_supernotify(hass)
@@ -218,6 +250,187 @@ async def test_vacuum_midway_over_while_off_told_as_it_starts(
     assert not entry.runtime_data.running
 
 
+async def restart_as(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    entity_id: str,
+    state: str,
+    off_for: float,
+) -> None:
+    """A restart of Home Assistant, the entity having come to the state given while it was off"""
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(entity_id, state)
+    freezer.tick(off_for)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await pass_time(hass, 0)
+
+
+async def test_vacuum_back_on_its_dock_while_off(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Cleaning as Home Assistant stopped, and docked by the time it's back, so done once it has stayed there"""
+    device_id, vacuum = add_vacuum(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    entry = await setup_vacuum(hass, device_id, notify_start=True)
+    await set_state(hass, vacuum, "cleaning")
+    await wait(hass, freezer, 600)
+    assert messages(calls) == ["Bruno started"]
+
+    await restart_as(hass, entry, freezer, vacuum, "docked", off_for=60)
+    assert entry.runtime_data.running
+    await wait(hass, freezer, VACUUM_SETTLE - 1)
+    assert messages(calls) == ["Bruno started"]
+    await wait(hass, freezer, 1)
+    assert messages(calls) == ["Bruno started", "Bruno is finished", "Bruno is finished"]
+    assert not entry.runtime_data.running
+
+
+async def test_vacuum_stuck_while_off(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Cleaning as Home Assistant stopped, and in error by the time it's back: stuck once it has stayed so, with no
+    end, since it didn't finish"""
+    device_id, vacuum = add_vacuum(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await wait(hass, freezer, 600)
+    started = len(calls)
+
+    await restart_as(hass, entry, freezer, vacuum, "error", off_for=60)
+    await wait(hass, freezer, VACUUM_SETTLE - 1)
+    assert "Bruno needs help" not in messages(calls)[started:]
+    await wait(hass, freezer, 1)
+    # the Live Activity closed, and a call for help, as without a restart
+    assert messages(calls)[started:] == ["Bruno is finished", "Bruno needs help"]
+    assert calls[-2].data["extra_data"]["mobile_push_clear_notification"] is True
+
+
+async def test_vacuum_stuck_waited_for_through_a_restart(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """In error as Home Assistant restarts and still so, so stuck as soon as it would have been had it not"""
+    device_id, vacuum = add_vacuum(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await wait(hass, freezer, 600)
+    await set_state(hass, vacuum, "error")
+    await wait(hass, freezer, 60)
+    started = len(calls)
+
+    await restart(hass, entry, freezer, off_for=60)
+    await wait(hass, freezer, VACUUM_SETTLE - 120 - 1)
+    assert len(calls) == started
+    await wait(hass, freezer, 1)
+    assert messages(calls)[started:] == ["Bruno is finished", "Bruno needs help"]
+    assert calls[-2].data["extra_data"]["mobile_push_clear_notification"] is True
+
+
+async def test_vacuum_error_over_while_off_isnt_stuck(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """In error as Home Assistant restarts, cleaning again by the time it's back, as when the error was one reported
+    again on reconnecting: not stuck, and its end told as usual"""
+    device_id, vacuum = add_vacuum(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await wait(hass, freezer, 600)
+    await set_state(hass, vacuum, "error")
+    await wait(hass, freezer, 60)
+
+    await restart_as(hass, entry, freezer, vacuum, "cleaning", off_for=60)
+    await wait(hass, freezer, VACUUM_SETTLE)
+    assert "Bruno needs help" not in messages(calls)
+    assert entry.runtime_data.running
+    await set_state(hass, vacuum, "returning")
+    await set_state(hass, vacuum, "docked")
+    await wait(hass, freezer, VACUUM_SETTLE)
+    assert messages(calls)[-2:] == ["Bruno is finished", "Bruno is finished"]
+    assert "Bruno needs help" not in messages(calls)
+
+
+async def test_vacuum_end_waited_for_while_not_yet_heard_from(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Back on its dock as Home Assistant restarts, and its integration not yet loaded as it starts: the end still
+    waited for, told when it would have been"""
+    device_id, vacuum = add_vacuum(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await wait(hass, freezer, 600)
+    await set_state(hass, vacuum, "returning")
+    await set_state(hass, vacuum, "docked")
+    started = len(calls)
+
+    await restart_as(hass, entry, freezer, vacuum, "unavailable", off_for=60)
+    assert entry.runtime_data.running
+    await set_state(hass, vacuum, "docked")
+    await wait(hass, freezer, VACUUM_SETTLE - 60 - 1)
+    assert len(calls) == started
+    await wait(hass, freezer, 1)
+    assert messages(calls)[started:] == ["Bruno is finished", "Bruno is finished"]
+
+
+async def test_vacuum_held_open_and_done_while_off(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Back on its dock with its running sensor still on, so held open, and that gone off by the time Home Assistant is
+    back: done by its own account, so over as soon as it would have been had it gone off with Home Assistant running"""
+    device_id, vacuum = add_vacuum(hass)
+    cleaning = add_running(hass, device_id, "cleaning")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    hass.states.async_set(cleaning, "off")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await set_state(hass, cleaning, "on")
+    await wait(hass, freezer, 600)
+    await set_state(hass, vacuum, "returning")
+    await set_state(hass, vacuum, "docked")
+    started = len(calls)
+
+    await restart_as(hass, entry, freezer, cleaning, "off", off_for=60)
+    await wait(hass, freezer, VACUUM_COMPLETE_SETTLE - 1)
+    assert len(calls) == started
+    await wait(hass, freezer, 1)
+    assert messages(calls)[started:] == ["Bruno is finished", "Bruno is finished"]
+
+
+@pytest.mark.parametrize(
+    ("running_by_then", "over_after"),
+    [("on", VACUUM_HELD_SETTLE), ("off", VACUUM_COMPLETE_SETTLE)],
+    ids=["held", "done"],
+)
+async def test_vacuum_with_a_running_sensor_back_on_its_dock_while_off(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, running_by_then: str, over_after: int
+) -> None:
+    """Out cleaning as Home Assistant stopped and docked by the time it's back: held open while its running sensor is
+    still on, as when it recharges to carry on, or over soon where that has gone off"""
+    device_id, vacuum = add_vacuum(hass)
+    cleaning = add_running(hass, device_id, "cleaning")
+    calls = mock_supernotify(hass)
+    hass.states.async_set(vacuum, "docked")
+    hass.states.async_set(cleaning, "off")
+    entry = await setup_vacuum(hass, device_id)
+    await set_state(hass, vacuum, "cleaning")
+    await set_state(hass, cleaning, "on")
+    await wait(hass, freezer, 600)
+    started = len(calls)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(vacuum, "docked")
+    hass.states.async_set(cleaning, running_by_then)
+    freezer.tick(60)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await wait(hass, freezer, over_after - 1)
+    assert len(calls) == started
+    await wait(hass, freezer, 1)
+    assert messages(calls)[started:] == ["Bruno is finished", "Bruno is finished"]
+
+
 async def test_vacuum_set_off_again_after_a_restart_is_the_same_cleaning(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -260,7 +473,8 @@ async def test_reminder_kept_through_a_restart(hass: HomeAssistant, freezer: Fro
     assert len(calls) == told
     await wait(hass, freezer, 1)
     assert len(calls) == told + 1
-    assert calls[-1].data == end
+    # reminders go to the phones alone
+    assert calls[-1].data == end | {"delivery": ["mobile_push", "phones"], "delivery_selection": "fixed"}
 
     # and the next as usual
     await wait(hass, freezer, 20 * 60)

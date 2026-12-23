@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+import logging
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -11,10 +12,17 @@ from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import Context, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from custom_components.appliance_autonotify import live_options
-from custom_components.appliance_autonotify.const import ANDROID_CHANNEL, CYCLE_SETTLE, DOMAIN, PREHEAT_SETTLE
+from custom_components.appliance_autonotify import async_migrate_entry, live_options
+from custom_components.appliance_autonotify.const import (
+    ANDROID_CHANNEL,
+    CYCLE_SETTLE,
+    DOMAIN,
+    LIVE_TIMEOUT_MARGIN,
+    PREHEAT_SETTLE,
+)
 from tests.ha_testing import MockConfigEntry, async_fire_time_changed, async_mock_service
 
 from .conftest import (
@@ -81,6 +89,8 @@ async def test_cycle_with_supernotify(hass: HomeAssistant) -> None:
     # paused and resumed is the same cycle, said quietly on the Live Activity, and back to what it said once resumed
     await set_state(hass, appliance.cycle, "pause")
     await set_state(hass, appliance.cycle, "unavailable")
+    assert len(calls) == 2
+    assert calls[1].data["message"] == "pause"
     await set_state(hass, appliance.cycle, "run")
     assert [(call.data["message"], call.data["extra_data"].get("silent")) for call in calls[1:]] == [
         ("pause", True),
@@ -149,6 +159,8 @@ async def test_progress_updates_mobile_only(hass: HomeAssistant) -> None:
             "progress_max": 100,
             "chronometer": True,
             "when": 1791323056,
+            # a finish already gone by, so only the margin
+            "timeout": LIVE_TIMEOUT_MARGIN,
             "silent": True,
             "alert_once": True,
         },
@@ -159,6 +171,25 @@ async def test_progress_updates_mobile_only(hass: HomeAssistant) -> None:
     assert len(calls) == 3
     await set_state(hass, appliance.progress, "15")
     assert len(calls) == 4
+
+
+@pytest.mark.parametrize("reading", ["nan", "inf"])
+async def test_progress_of_no_number_is_left_unread(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture, reading: str
+) -> None:
+    """A sensor with no unit, such as a template's, may say `nan`, which is no progress to show (T-003)"""
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    await setup_watcher(hass, appliance)
+    await set_state(hass, appliance.cycle, "run")
+    await set_state(hass, appliance.progress, "1")
+    assert len(calls) == 2
+
+    await set_state(hass, appliance.progress, reading)
+    assert len(calls) == 2
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+    await set_state(hass, appliance.progress, "12")
+    assert calls[-1].data["extra_data"]["progress"] == 12
 
 
 async def test_progress_notified_when_asked_for(hass: HomeAssistant) -> None:
@@ -323,14 +354,17 @@ async def test_title_has_what_there_is_room_for(hass: HomeAssistant) -> None:
     await set_state(hass, stage, "Main wash")
     await set_state(hass, appliance.progress, "5")
     assert (calls[-1].data["title"], calls[-1].data["message"]) == ("Dishwasher · Eco · Main wash", "5% complete")
+    # paused there's no counting down, so it all goes in the message, which is then seen
     await set_state(hass, appliance.cycle, "pause")
-    assert calls[-1].data["title"] == "Dishwasher · Eco · Main wash · pause"
+    assert (calls[-1].data["title"], calls[-1].data["message"]) == ("Dishwasher", "Eco · Main wash · pause")
+    await set_state(hass, appliance.cycle, "run")
     hass.states.async_set(appliance.program, "Intensive 70ºC with extra drying")
     await set_state(hass, appliance.progress, "10")
-    assert calls[-1].data["title"] == "Dishwasher · Main wash · pause"
+    assert calls[-1].data["title"] == "Dishwasher · Main wash"
     await set_state(hass, stage, "Final rinse with a long name")
     await set_state(hass, appliance.progress, "15")
-    assert calls[-1].data["title"] == "Dishwasher · pause"
+    # the last of what's shown kept, however long
+    assert calls[-1].data["title"] == "Dishwasher · Final rinse with a long name"
 
 
 async def test_program_can_be_shown_in_place_of_the_time_left(hass: HomeAssistant) -> None:
@@ -642,6 +676,34 @@ async def test_oven_already_hot_is_not_warming_up(hass: HomeAssistant) -> None:
     assert all(c.data["extra_data"]["silent"] for c in calls[1:])
 
 
+async def test_oven_found_hot_once_its_temperature_is_known(hass: HomeAssistant) -> None:
+    """Hot already by the time its setpoint is known: not told as up to heat, nor taken to be warming up again as its
+    temperature then dips"""
+    oven, calls, _entry = await start_oven(hass, target="unavailable", current="210")
+    cavity = oven.others["oven_current_cavity_temperature"]
+    await set_temperature(hass, oven.others["setpoint_temperature"], "200")
+    await set_temperature(hass, cavity, "180")
+    assert "Oven is pre-heated" not in [c.data["message"] for c in calls]
+    assert not any("Pre-heating" in c.data["message"] for c in calls)
+
+
+async def test_oven_up_to_heat_without_supernotify(hass: HomeAssistant) -> None:
+    oven = add_appliance(hass, "Oven", "NEFF-2", oven=True)
+    hass.states.async_set(oven.cycle, "ready")
+    await set_temperature(hass, oven.others["setpoint_temperature"], "200")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "20")
+    assert await async_setup_component(hass, "notify", {})
+    await setup_watcher(hass, oven, {"targets": ["notify.phone"]})
+    calls = async_mock_service(hass, "notify", "send_message")
+    await set_state(hass, oven.cycle, "run")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "104")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "201")
+    # told the once, however its temperature then wanders
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "190")
+    await set_temperature(hass, oven.others["oven_current_cavity_temperature"], "202")
+    assert [c.data["message"] for c in calls] == ["Oven is pre-heated"]
+
+
 async def test_oven_on_at_startup_is_not_warming_up(hass: HomeAssistant) -> None:
     # there's no knowing whether it has been up to heat
     oven, calls, _entry = await start_oven(hass, cycle="run")
@@ -726,6 +788,16 @@ async def test_no_dashboard_is_chosen_when_several_match(hass: HomeAssistant) ->
     mock_dashboards(hass)
     mock_dashboard(hass, "dashboard-dishes", "Dishwasher")
     mock_dashboard(hass, "dashboard-dishwasher", "Kitchen")
+    entry = await setup_watcher(hass, appliance)
+    assert entry.options == {}
+    assert entry.data["dashboard_found"] is True
+
+
+async def test_no_dashboard_is_chosen_for_a_name_in_another_script(hass: HomeAssistant) -> None:
+    # a name with no latin letters or digits isn't the title of every dashboard with none either
+    appliance = add_appliance(hass, name="Посудомойка")
+    mock_dashboards(hass)
+    mock_dashboard(hass, "dashboard-kukhnia", "Кухня")
     entry = await setup_watcher(hass, appliance)
     assert entry.options == {}
     assert entry.data["dashboard_found"] is True
@@ -980,6 +1052,29 @@ async def test_live_activity_cleared_on_delivery_known_only_by_its_switch(hass: 
     assert calls[1].data["extra_data"]["mobile_push_clear_notification"] is True
 
 
+async def test_run_said_again_while_the_start_waits_is_told_once(hass: HomeAssistant) -> None:
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+
+    with patch("custom_components.appliance_autonotify.watcher.START_SETTLE", 0.2):
+        for state in ("run", "actionrequired", "run"):
+            hass.states.async_set(appliance.cycle, state)
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.3)
+        await hass.async_block_till_done()
+    assert [call.data["message"] for call in calls] == ["Dishwasher started"]
+
+
+async def test_settings_of_a_later_version_are_left_alone(hass: HomeAssistant) -> None:
+    """Saved by a later major version, as after a downgrade: not loaded, and not rewritten by guesswork"""
+    entry = MockConfigEntry(domain=DOMAIN, title="Washer", version=2, data={"type": "power"}, options={"later": True})
+    entry.add_to_hass(hass)
+    assert not await async_migrate_entry(hass, entry)
+    assert (entry.version, dict(entry.options)) == (2, {"later": True})
+
+
 async def test_cycle_ends_without_finished_state(hass: HomeAssistant) -> None:
     appliance = add_appliance(hass, "Oven")
     calls = mock_supernotify(hass)
@@ -1185,6 +1280,40 @@ async def setup_power_watcher(hass: HomeAssistant, title: str = "Washer", **opti
     return entry
 
 
+async def test_action_required_shown_quietly_on_the_live_activity(hass: HomeAssistant) -> None:
+    """Waiting for something to be done, as Home Connect says, is the same cycle: shown quietly on the Live Activity,
+    the once however often it's said, and back to what it said as it carries on"""
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+    await set_state(hass, appliance.cycle, "run")
+    for state in ("actionrequired", "run", "actionrequired", "actionrequired"):
+        await set_state(hass, appliance.cycle, state)
+    assert [(call.data["message"], call.data["extra_data"].get("silent")) for call in calls] == [
+        ("Dishwasher started", None),
+        ("actionrequired", True),
+        ("Dishwasher started", True),
+        ("actionrequired", True),
+    ]
+    assert all(call.data["extra_data"].get("live_update") for call in calls)
+    # and over as usual from there
+    await set_state(hass, appliance.cycle, "finished")
+    assert [call.data["message"] for call in calls[4:]] == ["Dishwasher is finished", "Dishwasher is finished"]
+
+
+async def test_action_required_without_supernotify_sends_nothing_more(hass: HomeAssistant) -> None:
+    """With no Live Activity to bring up to date, only the start and the end are told"""
+    appliance = add_appliance(hass)
+    er.async_get(hass).async_get_or_create("notify", "mobile_app", "phone", suggested_object_id="phone")
+    hass.states.async_set(appliance.cycle, "ready")
+    await setup_watcher(hass, appliance, {"notify_start": True})
+    sent = async_mock_service(hass, "notify", "send_message")
+    for state in ("run", "actionrequired", "run", "finished"):
+        await set_state(hass, appliance.cycle, state)
+    assert [call.data["message"] for call in sent] == ["Dishwasher started", "Dishwasher is finished"]
+
+
 async def pass_time(hass: HomeAssistant, seconds: float) -> None:
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
     await hass.async_block_till_done()
@@ -1241,6 +1370,27 @@ async def test_power_monitored_cycle(hass: HomeAssistant, freezer) -> None:
     freezer.tick(60)
     await pass_time(hass, 0)
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("reading", ["nan", "-inf"])
+async def test_power_of_no_number_leaves_the_cycle_as_it_was(hass: HomeAssistant, freezer, reading: str) -> None:
+    """A power that isn't a finite number, as a template sensor with no unit can give, is no reading, as when
+    unavailable, and not a drop under the threshold that ends the cycle"""
+    calls = mock_supernotify(hass)
+    hass.states.async_set("sensor.washer_power", "0")
+    await setup_power_watcher(hass, grace_period=10, notify_start=True)
+    await set_state(hass, "sensor.washer_power", "1800")
+    assert len(calls) == 1
+
+    await set_state(hass, "sensor.washer_power", reading)
+    freezer.tick(60)
+    await pass_time(hass, 0)
+    assert len(calls) == 1
+
+    await set_state(hass, "sensor.washer_power", "0")
+    freezer.tick(11)
+    await pass_time(hass, 0)
+    assert calls[-1].data["message"] == "Washer is finished"
 
 
 async def test_power_threshold_grace_and_units(hass: HomeAssistant, freezer) -> None:
@@ -1349,11 +1499,15 @@ async def test_end_reminded_until_finished(hass: HomeAssistant, freezer) -> None
     await finish_power_cycle(hass, freezer)
     assert len(calls) == 3
 
-    # told again, as the same notification and past Supernotify's duplicate check
+    # told again, as the same notification and past Supernotify's duplicate check, to phones only, with no voice
     freezer.tick(20 * 60)
     await pass_time(hass, 0)
     assert len(calls) == 4
-    assert calls[3].data == calls[2].data | {"force_resend": True}
+    assert calls[3].data == calls[2].data | {
+        "force_resend": True,
+        "delivery": ["mobile_push", "phones"],
+        "delivery_selection": "fixed",
+    }
 
     # until it's said to be finished with, which also clears the notification
     await press(hass, f"APPLIANCE_FINISHED_{entry.entry_id}")
@@ -1426,6 +1580,24 @@ async def test_remind_me_later(hass: HomeAssistant, freezer) -> None:
     freezer.tick(60 * 60)
     await pass_time(hass, 0)
     assert len(calls) == 4
+
+
+async def test_no_reminder_asked_for_once_running_again(hass: HomeAssistant, freezer) -> None:
+    calls = mock_supernotify(hass)
+    hass.states.async_set("sensor.washer_power", "0", {"unit_of_measurement": "W"})
+    entry = await setup_power_watcher(hass)
+    await finish_power_cycle(hass, freezer)
+    await set_state(hass, "sensor.washer_power", "1800")
+
+    # a button left from the last cycle, pressed once the next one has started
+    await press(hass, f"APPLIANCE_REMIND_{entry.entry_id}")
+
+    # so nothing to come of it, even with this one over by when it would have been
+    await finish_power_cycle(hass, freezer)
+    told = len(calls)
+    freezer.tick(30 * 60)
+    await pass_time(hass, 0)
+    assert len(calls) == told
 
 
 async def test_switch_off_once_finished(hass: HomeAssistant, freezer, caplog) -> None:
@@ -1635,3 +1807,33 @@ async def test_context_passed_on_from_a_button(hass: HomeAssistant, freezer) -> 
         await hass.async_block_till_done()
     assert switched[0].context == pressed
     assert calls[-1].context == pressed
+
+
+async def test_live_activity_takes_itself_away_after_the_finish(hass: HomeAssistant, freezer) -> None:
+    """A phone that misses the end isn't left counting on below zero (Samsung dryer, 16/11)"""
+    freezer.move_to("2026-11-16T19:55:00+00:00")
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    await setup_watcher(hass, appliance)
+
+    await set_state(hass, appliance.cycle, "run")
+    await set_state(hass, appliance.finish_time, "2026-11-16T20:02:00+00:00")
+    await set_state(hass, appliance.progress, "97")
+    extra = calls[-1].data["extra_data"]
+    assert extra["when"] == int(datetime.fromisoformat("2026-11-16T20:02:00+00:00").timestamp())
+    assert extra["timeout"] == 7 * 60 + LIVE_TIMEOUT_MARGIN
+
+    # still going past its finish, each update puts it off again from then
+    freezer.move_to("2026-11-16T20:10:00+00:00")
+    await set_state(hass, appliance.progress, "100")
+    assert calls[-1].data["extra_data"]["timeout"] == LIVE_TIMEOUT_MARGIN
+
+
+async def test_no_timeout_without_a_finish_time(hass: HomeAssistant) -> None:
+    appliance = add_appliance(hass)
+    calls = mock_supernotify(hass)
+    await setup_watcher(hass, appliance)
+
+    await set_state(hass, appliance.cycle, "run")
+    await set_state(hass, appliance.progress, "5")
+    assert "timeout" not in calls[-1].data["extra_data"]

@@ -141,6 +141,53 @@ async def test_power_sensor_never_registered_is_not_taken_for_removed(hass: Home
     assert issue(hass, removed_issue_id(entry.entry_id)) is None
 
 
+def own_device(hass: HomeAssistant, entry: MockConfigEntry) -> dr.DeviceEntry:
+    """A device of the entry, made here where it has none of its own, since what it is doesn't decide its removal"""
+    found = next(iter(dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)), None)
+    return found or dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={(DOMAIN, "x")})
+
+
+async def test_power_appliance_device_removed_by_hand_only_once_its_sensor_is_gone(hass: HomeAssistant) -> None:
+    """Deleting the device of an appliance known by its power is refused while the sensor is there, registered or
+    only with a state, as a template sensor with no unique id is, since the device would only be made again"""
+    registry = er.async_get(hass)
+    registry.async_get_or_create("sensor", "shelly", "plug-power", suggested_object_id="washer_power")
+    hass.states.async_set("sensor.washer_power", "0.4", {"unit_of_measurement": "W"})
+    entry = await setup_power_watcher(hass)
+    device = own_device(hass, entry)
+    assert not await async_remove_config_entry_device(hass, entry, device)
+    # its registry entry gone, but its state lingering, or kept by a sensor never registered
+    registry.async_remove("sensor.washer_power")
+    await hass.async_block_till_done()
+    assert not await async_remove_config_entry_device(hass, entry, device)
+    hass.states.async_remove("sensor.washer_power")
+    await hass.async_block_till_done()
+    assert await async_remove_config_entry_device(hass, entry, device)
+
+
+async def test_discovery_device_never_removed_by_hand(hass: HomeAssistant) -> None:
+    """The entry for automatic discovery watches no appliance, so there's none to be gone"""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="discovery", data={"type": "discovery"}, options={})
+    entry.add_to_hass(hass)
+    assert not await async_remove_config_entry_device(hass, entry, own_device(hass, entry))
+
+
+async def test_repair_for_an_entry_already_removed_just_closes(hass: HomeAssistant) -> None:
+    """The entry removed some other way while its repair was still open: submitting it removes nothing, without an
+    error, and any other issue is only confirmed"""
+    flow = await async_create_fix_flow(hass, removed_issue_id("gone"), {"entry_id": "gone"})
+    assert isinstance(flow, RemoveApplianceFlow)
+    flow.hass, flow.handler, flow.flow_id = hass, DOMAIN, "fix"
+    result = await flow.async_step_init()
+    assert result["type"] is FlowResultType.FORM
+    assert result["description_placeholders"] == {"name": ""}
+    result = await flow.async_step_confirm({})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert not isinstance(await async_create_fix_flow(hass, "something_else", None), RemoveApplianceFlow)
+    # a removed appliance's issue with nothing of its entry kept isn't offered as a removal
+    assert not isinstance(await async_create_fix_flow(hass, removed_issue_id("gone"), None), RemoveApplianceFlow)
+
+
 async def test_nowhere_to_notify_is_a_repair_till_there_is(hass: HomeAssistant) -> None:
     appliance = add_appliance(hass)
     await setup_watcher(hass, appliance, {"notify_start": True})
